@@ -74,11 +74,10 @@
     let score = 0;
     let combo = 0;
 
-    function spawnPipe(forceX){
+    function spawnPipe(){
       const range = cfg.height - cfg.groundHeight - cfg.gapMargins * 2 - cfg.gap;
       const gapCenter = cfg.gapMargins + cfg.gap / 2 + Math.random() * Math.max(0, range);
-      const posX = forceX != null ? forceX : cfg.width + cfg.pipeWidth;
-      pipes.push({ x: posX, gapY: gapCenter, scored:false });
+      pipes.push({ x: cfg.width + cfg.pipeWidth, gapY: gapCenter, scored:false });
     }
 
     function awardPassXp(){
@@ -110,6 +109,7 @@
       if (bird.y + bird.h/2 >= cfg.height - cfg.groundHeight){
         bird.y = cfg.height - cfg.groundHeight - bird.h/2;
         fail();
+        return;
       }
       if (bird.y - bird.h/2 <= 0){
         bird.y = bird.h/2;
@@ -143,6 +143,7 @@
         const intersects = birdRight > pipeLeft && birdLeft < pipeRight && (birdTop < gapTop || birdBottom > gapBottom);
         if (intersects){
           fail();
+          return;
         }
         if (pipeRight <= -cfg.pipeWidth){
           pipes.splice(i,1);
@@ -260,18 +261,21 @@
       lastTs = now;
       update(dt);
       draw();
-      raf = requestAnimationFrame(loop);
+      if (running) raf = requestAnimationFrame(loop);
     }
 
+    let hostPaused = false;
+
     function start(){
-      if (running) return;
-      if (ended) reset(false);
+      hostPaused = false;
+      if (running || ended) return;
       running = true;
       lastTs = 0;
       raf = requestAnimationFrame(loop);
     }
 
     function stop(){
+      hostPaused = true;
       if (!running) return;
       running = false;
       cancelAnimationFrame(raf);
@@ -286,11 +290,7 @@
       ended = false;
       running = false;
       lastTs = 0;
-      const spacing = cfg.scroll * (cfg.spawnMs / 1000);
-      for (let i=0;i<3;i++){
-        const offset = cfg.width + cfg.pipeWidth + i * spacing;
-        spawnPipe(offset);
-      }
+      spawnPipe();
       spawnTimer = 0;
       if (!drawOnly) draw();
     }
@@ -301,13 +301,13 @@
         start();
         return;
       }
-      if (!running){
-        start();
-      }
+      if (!running) return;
       bird.vy = -cfg.flap;
     }
 
     function onKeyDown(e){
+      if (hostPaused) return;
+      if (e.defaultPrevented) return;
       const code = e.code || e.key;
       if (code === 'Space' || e.key === ' '){
         e.preventDefault();
@@ -320,6 +320,8 @@
     }
 
     function onPointerDown(e){
+      if (hostPaused) return;
+      if (!running && !ended) return;
       e.preventDefault();
       flap();
     }

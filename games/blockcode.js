@@ -1512,11 +1512,11 @@
   }
 
   function createSandboxWorker(state){
-    const workerSrc = `(() => {
+    function blockcodeWorker(prefix){
       const SPEED_MIN = 0.1;
       let stopRequested = false;
       let stage = null;
-      let variables = {};
+      let variables = Object.create(null);
       let speed = 1;
       let heartbeatTimer = null;
 
@@ -1556,27 +1556,81 @@
         return Number.isFinite(num) ? num : 0;
       }
 
+      // A shared project is data. Only evaluate literals, variables and common
+      // arithmetic; never turn a project expression into executable JavaScript.
+      const operators = {
+        '||': [1, (a, b) => a || b], '&&': [2, (a, b) => a && b],
+        '==': [3, (a, b) => a == b], '!=': [3, (a, b) => a != b],
+        '===': [3, (a, b) => a === b], '!==': [3, (a, b) => a !== b],
+        '<': [4, (a, b) => a < b], '<=': [4, (a, b) => a <= b],
+        '>': [4, (a, b) => a > b], '>=': [4, (a, b) => a >= b],
+        '+': [5, (a, b) => a + b], '-': [5, (a, b) => a - b],
+        '*': [6, (a, b) => a * b], '/': [6, (a, b) => a / b], '%': [6, (a, b) => a % b],
+        '**': [7, (a, b) => a ** b]
+      };
+      const mathFunctions = new Set(['abs', 'ceil', 'floor', 'round', 'trunc', 'sqrt', 'cbrt', 'pow',
+        'min', 'max', 'sign', 'sin', 'cos', 'tan', 'log', 'log10', 'exp', 'random']);
+      const mathConstants = new Set(['PI', 'E', 'LN2', 'LN10', 'SQRT1_2', 'SQRT2', 'LOG2E', 'LOG10E']);
+
       function evaluate(expr){
-        if (typeof expr === 'number') return expr;
-        if (typeof expr === 'boolean') return expr ? 1 : 0;
-        if (expr == null) return 0;
-        const text = String(expr);
-        if (!text.trim()) return 0;
-        const safe = text.replace(/[^0-9a-zA-Z_+\-*/%<>=!&|().,'"\s]/g, '');
-        const varNames = Object.keys(variables);
-        const replaced = safe.replace(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g, (m) => {
-          if (m === 'true' || m === 'false') return m;
-          if (m === 'Math') return 'Math';
-          if (varNames.includes(m)) return `(variables['${m}'] ?? 0)`;
-          return m;
-        });
+        if (typeof expr === 'number' || typeof expr === 'boolean') return toNumber(expr);
+        const text = String(expr ?? '').trim();
+        if (!text || text.length > 1024) return 0;
+        const lex = /\s*(\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?|===|!==|==|!=|<=|>=|&&|\|\||\*\*|[()+\-*/%<>!,])/y;
+        const tokens = [];
+        while (lex.lastIndex < text.length) {
+          const match = lex.exec(text);
+          if (!match || tokens.length >= 256) return 0;
+          tokens.push(match[1]);
+        }
+        let i = 0;
+        const take = token => {
+          if (tokens[i] !== token) throw new Error('Invalid expression');
+          i++;
+        };
+        function parse(minPrecedence = 0){
+          const token = tokens[i++];
+          let value;
+          if (token === '+' || token === '-' || token === '!') {
+            const n = parse(8);
+            value = token === '+' ? +n : token === '-' ? -n : !n;
+          } else if (token === '(') {
+            value = parse();
+            take(')');
+          } else if (token && /^[0-9.]/.test(token)) {
+            value = Number(token);
+          } else if (token && /^["']/.test(token)) {
+            value = token.slice(1, -1);
+          } else if (token === 'true' || token === 'false') {
+            value = token === 'true';
+          } else if (token && Object.hasOwn(variables, token)) {
+            value = variables[token];
+          } else if (token && token.startsWith('Math.')) {
+            const name = token.slice(5);
+            if (mathConstants.has(name)) value = Math[name];
+            else if (mathFunctions.has(name)) {
+              take('(');
+              const args = [];
+              if (tokens[i] !== ')') {
+                args.push(parse());
+                while (tokens[i] === ',') { i++; args.push(parse()); }
+              }
+              take(')');
+              value = Math[name](...args);
+            } else throw new Error('Unknown math function');
+          } else throw new Error('Unknown expression term');
+          while (Object.hasOwn(operators, tokens[i])) {
+            const op = tokens[i];
+            const [precedence, apply] = operators[op];
+            if (precedence < minPrecedence) break;
+            i++;
+            value = apply(value, parse(precedence + (op === '**' ? 0 : 1)));
+          }
+          return value;
+        }
         try {
-          // eslint-disable-next-line no-new-func
-          const fn = new Function('variables', 'return (' + replaced + ');');
-          const result = fn(variables);
-          if (typeof result === 'boolean') return result ? 1 : 0;
-          if (typeof result === 'number') return Number.isFinite(result) ? result : 0;
-          return Number(result) || 0;
+          const value = parse();
+          return i === tokens.length ? toNumber(value) : 0;
         } catch {
           return 0;
         }
@@ -1585,7 +1639,7 @@
       function evaluateBool(expr){
         if (typeof expr === 'boolean') return expr;
         if (typeof expr === 'number') return expr !== 0;
-        const text = String(expr).trim().toLowerCase();
+        const text = String(expr).trim();
         if (!text) return false;
         if (text === 'true') return true;
         if (text === 'false') return false;
@@ -1652,7 +1706,7 @@
               send({
                 type: 'log',
                 level: 'warn',
-                messageKey: '${BC_I18N_PREFIX}.worker.foreverLimit',
+                messageKey: prefix + '.worker.foreverLimit',
                 messageParams: { limit: 512 },
                 message: 'foreverループが512回で停止しました。'
               });
@@ -1713,7 +1767,7 @@
             send({
               type: 'log',
               level: 'info',
-              messageKey: '${BC_I18N_PREFIX}.worker.broadcast',
+              messageKey: prefix + '.worker.broadcast',
               messageParams: { channel: String(channel ?? '') },
               message
             });
@@ -1731,7 +1785,7 @@
       async function runProgram(program){
         stopRequested = false;
         resetStage();
-        variables = {};
+        variables = Object.create(null);
         speed = Math.max(SPEED_MIN, Number(program?.settings?.speed) || 1);
         if (Array.isArray(program?.variables)) {
           program.variables.forEach(v => {
@@ -1746,7 +1800,7 @@
           send({
             type: 'log',
             level: 'warn',
-            messageKey: '${BC_I18N_PREFIX}.worker.noStart',
+            messageKey: prefix + '.worker.noStart',
             message: '開始イベントが見つかりません。'
           });
         }
@@ -1760,13 +1814,14 @@
           send({
             type: 'log',
             level: 'warn',
-            messageKey: '${BC_I18N_PREFIX}.worker.stopped',
+            messageKey: prefix + '.worker.stopped',
             message: '停止されました。'
           });
+          send({ type: 'stopped' });
         }
       }
 
-      onmessage = (event) => {
+      self.onmessage = (event) => {
         const data = event.data;
         if (!data) return;
         switch (data.type) {
@@ -1789,10 +1844,18 @@
             break;
         }
       };
-    })();`;
+    }
+
+    const workerSrc = `(${blockcodeWorker.toString()})(${JSON.stringify(BC_I18N_PREFIX)});`;
     const blob = new Blob([workerSrc], { type: 'application/javascript' });
     const url = URL.createObjectURL(blob);
-    const worker = new Worker(url);
+    let worker;
+    try {
+      worker = new Worker(url);
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      throw error;
+    }
     worker._blockcodeUrl = url;
     worker.onmessage = (event) => {
       const data = event.data;
@@ -1818,6 +1881,9 @@
         case 'done':
           pushLog(state, 'info', translateBlockcode('ui.messages.runComplete', '実行が完了しました。'));
           awardXpLocal(state, 8, { type: 'run' });
+          stopExecution(state, false);
+          break;
+        case 'stopped':
           stopExecution(state, false);
           break;
         case 'step':
@@ -1868,7 +1934,13 @@
     highlightSelection(state);
     renderStage(state, null);
     updateRunState(state, true);
-    state.worker = createSandboxWorker(state);
+    try {
+      state.worker = createSandboxWorker(state);
+    } catch (error) {
+      pushLog(state, 'error', error.message);
+      stopExecution(state, false);
+      return;
+    }
     state.worker.onerror = (err) => {
       pushLog(state, 'error', err.message || translateBlockcode('ui.messages.workerError', 'Worker error'));
       stopExecution(state, false);

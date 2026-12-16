@@ -139,8 +139,8 @@
     }
   ];
 
-  const KEY_MAP = {};
-  KEY_LAYOUT.forEach(k => { KEY_MAP[k.key] = k; });
+  const NOTE_DEFS = KEY_LAYOUT.map(def => ({ ...def, frequency: midiToFreq(def.midi) }));
+  const KEY_MAP = new Map(NOTE_DEFS.map(def => [def.key, def]));
 
   function midiToFreq(midi){
     return 440 * Math.pow(2, (midi - 69) / 12);
@@ -149,6 +149,7 @@
   function create(root, awardXp, opts){
     if (!root) throw new Error('MiniExp Electro Instrument requires a container');
     ensureStyle();
+    opts?.shortcuts?.disableKey?.('p');
 
     const difficulty = (opts && opts.difficulty) || 'NORMAL';
     const xpPerNote = difficulty === 'HARD' ? 1.2 : difficulty === 'EASY' ? 0.6 : 0.9;
@@ -277,10 +278,8 @@
 
     root.appendChild(wrapper);
 
-    const noteDefs = KEY_LAYOUT.map(def => ({ ...def, frequency: midiToFreq(def.midi) }));
-
-    const whiteNotes = noteDefs.filter(n => n.type === 'white');
-    const blackNotes = noteDefs.filter(n => n.type === 'black');
+    const whiteNotes = NOTE_DEFS.filter(n => n.type === 'white');
+    const blackNotes = NOTE_DEFS.filter(n => n.type === 'black');
 
     const whiteCount = whiteNotes.length;
     const keyboardWidth = (whiteCount * WHITE_KEY_WIDTH) + Math.max(0, (whiteCount - 1) * WHITE_KEY_SPACING);
@@ -295,7 +294,8 @@
 
     let audioCtx = null;
     let masterGain = null;
-    let activeVoices = new Map();
+    const activeVoices = new Map();
+    const releaseTimers = new Set();
     let currentInstrument = INSTRUMENTS[0];
     let listenersActive = false;
     let sessionXp = 0;
@@ -409,8 +409,8 @@
       if (voice.lfo) {
         try { voice.lfo.stop(now + release + 0.05); } catch {}
       }
-      if (voice.cleanupTimer) clearTimeout(voice.cleanupTimer);
-      voice.cleanupTimer = setTimeout(() => {
+      const releaseTimer = setTimeout(() => {
+        releaseTimers.delete(releaseTimer);
         try { gain.disconnect(); } catch {}
         voice.oscillators.forEach(entry => {
           try { entry.osc.disconnect(); } catch {}
@@ -423,12 +423,13 @@
           voice.lfoGains?.forEach(g => { try { g.disconnect(); } catch {}; });
         }
       }, (release + 0.1) * 1000);
+      releaseTimers.add(releaseTimer);
       activeVoices.delete(noteName);
       highlight(noteName, false);
     }
 
     function startVoice(noteDef){
-      if (!noteDef) return;
+      if (!listenersActive || !noteDef) return;
       ensureAudio();
       if (!audioCtx) return;
       const noteName = noteDef.note;
@@ -490,8 +491,7 @@
         oscillators: oscillatorEntries,
         instrument,
         lfo,
-        lfoGains,
-        cleanupTimer: null
+        lfoGains
       });
       highlight(noteName, true);
       grantXp();
@@ -500,10 +500,10 @@
 
     function handleKeyDown(ev){
       if (!listenersActive) return;
-      if (ev.repeat) return;
+      if (ev.repeat || ev.defaultPrevented || ev.ctrlKey || ev.altKey || ev.metaKey || ev.isComposing) return;
       if (ev.target && ['INPUT','TEXTAREA','SELECT'].includes(ev.target.tagName)) return;
       const key = ev.key?.toLowerCase();
-      const noteDef = KEY_MAP[key];
+      const noteDef = KEY_MAP.get(key);
       if (!noteDef) return;
       ev.preventDefault();
       startVoice(noteDef);
@@ -512,7 +512,7 @@
     function handleKeyUp(ev){
       if (!listenersActive) return;
       const key = ev.key?.toLowerCase();
-      const noteDef = KEY_MAP[key];
+      const noteDef = KEY_MAP.get(key);
       if (!noteDef) return;
       ev.preventDefault();
       if (!audioCtx) return;
@@ -552,6 +552,7 @@
       }
 
       const pointerDown = ev => {
+        if (!listenersActive || ev.button !== 0) return;
         ev.preventDefault();
         try { el.setPointerCapture(ev.pointerId); } catch {}
         startVoice(noteDef);
@@ -602,7 +603,6 @@
       listenersActive = true;
       window.addEventListener('keydown', handleKeyDown, { passive:false });
       window.addEventListener('keyup', handleKeyUp, { passive:false });
-      renderRecentPlaceholder();
     }
 
     function stop(){
@@ -628,10 +628,11 @@
       }
       audioCtx = null;
       masterGain = null;
-      activeVoices = new Map();
+      for (const id of releaseTimers) clearTimeout(id);
+      releaseTimers.clear();
     }
 
-    start();
+    renderRecentPlaceholder();
 
     return {
       start,

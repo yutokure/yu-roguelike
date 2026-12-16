@@ -290,8 +290,7 @@
       btn.addEventListener('pointerleave', () => { btn.style.background = 'transparent'; });
       if (symbol === '×') {
         btn.addEventListener('click', () => {
-          const message = translate('games.notepad.confirm.discardChanges', '変更を破棄して閉じますか？');
-          if (!state.savedText || state.savedText === state.text || confirm(message)) quit();
+          quit();
         });
       }
       windowControls.appendChild(btn);
@@ -1226,6 +1225,10 @@
     let currentRuntimeRef = null;
 
     function quit(){
+      if (typeof opts?.requestQuit === 'function'){
+        opts.requestQuit();
+        return;
+      }
       if (currentRuntimeRef) {
         try { currentRuntimeRef.stop(); } catch {}
         try { currentRuntimeRef.destroy(); } catch {}
@@ -1243,6 +1246,7 @@
     function start(){
       if (isRunning) return;
       isRunning = true;
+      wrapper.inert = false;
       if (!shortcutsDisabled) {
         shortcuts?.disableKey('p');
         shortcutsDisabled = true;
@@ -1254,6 +1258,7 @@
     function stop(){
       if (!isRunning) return;
       isRunning = false;
+      wrapper.inert = true;
       listeners.forEach(l => l.target.removeEventListener(l.type, l.handler, l.capture || false));
       if (shortcutsDisabled) {
         shortcuts?.enableKey('p');

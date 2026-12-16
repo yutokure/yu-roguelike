@@ -397,9 +397,9 @@
 
     function startTimer(){
       stopTimer();
-      startedAt = performance.now();
+      startedAt = performance.now() - elapsedMs;
       timerInterval = setInterval(() => {
-        if (!startedAt) return;
+        if (startedAt == null) return;
         elapsedMs = performance.now() - startedAt;
         updateInfo();
       }, 100);
@@ -704,7 +704,7 @@
         boardArea.appendChild(piece.element);
       });
       scatterPieces();
-      attachPointerEvents();
+      if (running) attachPointerEvents();
     }
 
     function rebuildPuzzle(){
@@ -716,12 +716,9 @@
       prepareSourceCanvas();
       buildPieces();
       setStatus('ready', { rows, cols });
-      if (running){
-        resetStats();
-        startTimer();
-      } else {
-        stopTimer();
-      }
+      resetStats();
+      if (running) startTimer();
+      else stopTimer();
     }
 
     function clampPosition(piece, x, y){
@@ -762,6 +759,7 @@
       if (pieces.every((p) => p.locked)){
         if (!solved){
           solved = true;
+          if (startedAt != null) elapsedMs = performance.now() - startedAt;
           stopTimer();
           solveCount++;
           const bonus = rows * cols * solveRewardMultiplier;
@@ -1027,17 +1025,17 @@
 
     window.addEventListener('resize', onResize);
 
+    let initialImageRequested = false;
     function start(){
       if (running) return;
       running = true;
-      solved = false;
-      moves = 0;
-      correctPieces = 0;
-      if (!currentImage){
+      wrapper.inert = false;
+      if (!pieces.length && !initialImageRequested){
+        initialImageRequested = true;
         loadDefaultImage();
-      } else {
-        resetStats();
-        rebuildPuzzle();
+      } else if (!solved && pieces.length){
+        attachPointerEvents();
+        startTimer();
       }
       if (disableHostRestart && !hostRestartDisabled){
         disableHostRestart();
@@ -1048,8 +1046,20 @@
     function stop(){
       if (!running) return;
       running = false;
+      wrapper.inert = true;
+      if (timerInterval && startedAt != null){
+        elapsedMs = performance.now() - startedAt;
+        updateInfo();
+      }
       stopTimer();
       detachPointerEvents();
+      if (activePiece){
+        try { activePiece.element.releasePointerCapture(activePointerId); } catch {}
+        activePiece.element.style.cursor = 'grab';
+        activePiece = null;
+        activePointerId = null;
+        pointerMoved = false;
+      }
       if (hostRestartDisabled && enableHostRestart){
         enableHostRestart();
         hostRestartDisabled = false;

@@ -164,6 +164,7 @@
     let bestStreak = 0;
     let roundCount = 0;
     let isResolving = false;
+    let paused = false;
     let lastPlayerChoice = null;
 
     function choiceLabel(index){
@@ -177,7 +178,7 @@
 
     function applyStatus(){
       const params = resolveParams(statusState.params);
-      statusLabel.textContent = text(statusState.key, statusState.fallback, params);
+      statusLabel.textContent = paused ? text('status.paused', '一時停止中') : text(statusState.key, statusState.fallback, params);
     }
 
     function setStatus(key, fallback, params){
@@ -260,23 +261,23 @@
     applyStaticTexts();
     attachLocaleListener();
 
-    const timers = new Set();
+    let pendingStep = null;
+    let stepTimer = null;
+    let stepDeadline = 0;
+    let stepDelay = 0;
     const BEATS = [1,2,0];
     const BEATEN_BY = [2,0,1];
     const CHANT_INTERVAL = 260;
 
     function setGameTimeout(fn, delay){
-      const id = setTimeout(() => {
-        timers.delete(id);
+      pendingStep = fn;
+      stepDelay = delay;
+      stepDeadline = performance.now() + delay;
+      stepTimer = setTimeout(() => {
+        pendingStep = null;
+        stepTimer = null;
         fn();
       }, delay);
-      timers.add(id);
-      return id;
-    }
-
-    function clearTimers(){
-      timers.forEach(id => clearTimeout(id));
-      timers.clear();
     }
 
     function updateStats(){
@@ -342,7 +343,7 @@
     }
 
     function play(player){
-      if (isResolving) return;
+      if (paused || isResolving) return;
       isResolving = true;
       setButtonsDisabled(true);
       highlightButton(player);
@@ -460,25 +461,25 @@
 
     updateStats();
 
-    function resetInteractionState(){
-      clearTimers();
-      if (isResolving){
-        isResolving = false;
-      }
-      setButtonsDisabled(false);
-      clearHighlights();
-    }
-
     function start(){
-      resetInteractionState();
-      setStatus('status.prompt', '手を選ぶと掛け声が始まるよ');
+      if (!paused) return;
+      paused = false;
+      if (pendingStep) setGameTimeout(pendingStep, stepDelay);
+      setButtonsDisabled(isResolving);
+      applyStatus();
     }
     function stop(){
-      resetInteractionState();
-      setStatus('status.paused', '一時停止中');
+      if (paused) return;
+      paused = true;
+      clearTimeout(stepTimer);
+      stepTimer = null;
+      stepDelay = Math.max(0, stepDeadline - performance.now());
+      setButtonsDisabled(true);
+      applyStatus();
     }
     function destroy(){
       stop();
+      pendingStep = null;
       detachLocaleListener();
       try { wrapper.remove(); } catch {}
     }

@@ -46,8 +46,8 @@
   };
 
   const POINTER_REGIONS = {
-    don: { x: HIT_CIRCLE_X - 36, y: CANVAS_HEIGHT / 2 - 36, size: 72 },
-    ka: { x: HIT_CIRCLE_X + 48, y: CANVAS_HEIGHT / 2 - 36, size: 72 }
+    don: { x: HIT_CIRCLE_X, y: CANVAS_HEIGHT / 2, radius: 38 },
+    ka: { x: HIT_CIRCLE_X + 120, y: CANVAS_HEIGHT / 2, radius: 32 }
   };
 
   const judgementOrder = ['良', '可', '普', '不'];
@@ -312,6 +312,8 @@
     let notes = parseChart(cfg.chart, cfg.bpm);
     let running = false;
     let startTime = 0;
+    let pausedAt = null;
+    let hostPaused = false;
     let raf = null;
     let currentCfg = cfg;
     let totalDuration = notes.length ? notes[notes.length - 1].time + 4000 : 0;
@@ -520,7 +522,7 @@
 
     function draw(now){
       const elapsed = now - startTime;
-      const progress = totalDuration ? Math.min(elapsed / totalDuration, 1) : 0;
+      const progress = totalDuration ? Math.max(0, Math.min(elapsed / totalDuration, 1)) : 0;
       ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
       ctx.fillStyle = '#1e293b';
@@ -650,7 +652,7 @@
     }
 
     function startGame(){
-      if (running) return;
+      if (running || hostPaused) return;
       if (resultNode && resultNode.parentElement){
         resultNode.parentElement.removeChild(resultNode);
         resultNode = null;
@@ -664,18 +666,11 @@
       totalDuration = notes.length ? notes[notes.length - 1].time + 4000 : 0;
       resetStats();
       running = true;
-      startTime = performance.now() + 600;
+      startTime = performance.now() + NOTE_TRAVEL_TIME;
       if (raf){
         cancelAnimationFrame(raf);
       }
-      raf = requestAnimationFrame(function step(ts){
-        if (!running) return;
-        if (ts < startTime){
-          raf = requestAnimationFrame(step);
-          return;
-        }
-        draw(ts);
-      });
+      raf = requestAnimationFrame(draw);
     }
 
     startBtn.addEventListener('click', () => {
@@ -685,7 +680,7 @@
     });
 
     select.addEventListener('change', () => {
-      if (running) return;
+      if (running || hostPaused) return;
       const selected = select.value;
       currentCfg = { ...DIFFICULTIES.NORMAL, ...(DIFFICULTIES[selected] || DIFFICULTIES.NORMAL) };
       notes = parseChart(currentCfg.chart, currentCfg.bpm);
@@ -695,6 +690,7 @@
     });
 
     function keyHandler(e){
+      if (!running || e.repeat) return;
       const key = e.key.toLowerCase();
       if (KEY_BINDINGS.don.includes(key)){
         handleHit('don');
@@ -708,9 +704,10 @@
     document.addEventListener('keydown', keyHandler);
 
     function pointerDown(e){
+      if (!running) return;
       const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
+      const x = (e.clientX - rect.left) * CANVAS_WIDTH / rect.width;
+      const y = (e.clientY - rect.top) * CANVAS_HEIGHT / rect.height;
       if (isInside(x, y, POINTER_REGIONS.don)){
         handleHit('don');
         pointerActive = 'don';
@@ -727,8 +724,8 @@
     function pointerMove(e){
       if (!pointerActive) return;
       const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
+      const x = (e.clientX - rect.left) * CANVAS_WIDTH / rect.width;
+      const y = (e.clientY - rect.top) * CANVAS_HEIGHT / rect.height;
       const region = POINTER_REGIONS[pointerActive];
       if (!isInside(x, y, region)){
         pointerActive = null;
@@ -751,12 +748,41 @@
     }
 
     function isInside(px, py, region){
-      return px >= region.x && px <= region.x + region.size && py >= region.y && py <= region.y + region.size;
+      return (px - region.x)**2 + (py - region.y)**2 <= region.radius**2;
     }
 
     resetStats();
 
+    function start(){
+      hostPaused = false;
+      if (pausedAt != null){
+        const gap = performance.now() - pausedAt;
+        startTime += gap;
+        for (const note of notes) if (note.firstHitTs) note.firstHitTs += gap;
+        pausedAt = null;
+        running = true;
+        raf = requestAnimationFrame(draw);
+      } else if (!running){
+        startBtn.disabled = false;
+        select.disabled = false;
+      }
+    }
+
+    function stop(){
+      hostPaused = true;
+      if (running) pausedAt = performance.now();
+      running = false;
+      pointerActive = null;
+      startBtn.disabled = true;
+      select.disabled = true;
+      cancelAnimationFrame(raf);
+      raf = null;
+    }
+
     return {
+      start,
+      stop,
+      getRecordScore: () => stats.score,
       destroy(){
         running = false;
         if (raf){

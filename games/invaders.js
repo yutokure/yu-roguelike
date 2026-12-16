@@ -111,11 +111,11 @@
         if (right >= W-20 && fleetDir>0) { fleetDir=-1; fleetY += fleetStepY; }
         if (left <= 20 && fleetDir<0) { fleetDir=1; fleetY += fleetStepY; }
         if (fleetY + b.maxR*26 + 10 >= player.y-10) { // reached bottom
-          lives=0; finishGame(); }
+          lives=0; finishGame(); return; }
       }
 
       // enemy fire
-      if (!ended && Math.random()<cfg.enemyShot){ // choose random alive in bottom-most columns
+      if (!ended && Math.random()<1 - Math.pow(1 - cfg.enemyShot, dt * 60)){ // choose random alive in bottom-most columns
         const shooters=[]; for(let c=0;c<cfg.cols;c++){ for(let r=cfg.rows-1;r>=0;r--){ if(fleet[r][c].alive){ shooters.push({r,c}); break; } } }
         if (shooters.length){ const s=shooters[(Math.random()*shooters.length)|0]; const x=fleetX + s.c*34; const y=fleetY + s.r*26 + 8; ebullets.push({x,y,v:180+60*Math.random()}); }
       }
@@ -144,8 +144,8 @@
     }
 
     function loop(t){ const now=t*0.001; const dt=Math.min(0.033, now-(last||now)); last=now; if(running){ step(dt); draw(); raf=requestAnimationFrame(loop); } }
-    function start(){ if(running) return; running=true; ended=false; disableHostRestart(); last=0; raf=requestAnimationFrame(loop); }
-    function stop(opts = {}){ if(!running) return; running=false; cancelAnimationFrame(raf); if(!opts.keepShortcutsDisabled){ enableHostRestart(); } }
+    function start(){ if(running || ended) return; running=true; disableHostRestart(); last=0; raf=requestAnimationFrame(loop); }
+    function stop(opts = {}){ keys.clear(); if(!running) return; running=false; cancelAnimationFrame(raf); if(!opts.keepShortcutsDisabled){ enableHostRestart(); } }
     function destroy(){
       try{
         stop();
@@ -155,8 +155,19 @@
       }catch{}
       try{ detachLocale && detachLocale(); }catch{}
     }
-    function onKeyDown(e){ if(e.code==='ArrowLeft'||e.code==='ArrowRight'||e.code==='Space'){ e.preventDefault(); } keys.add(e.code==='Space'?' ':e.code); if((e.key==='r'||e.key==='R') && !running) { // restart
-        kills=0; waveClears=0; lives=cfg.lives; bullets.length=0; ebullets.length=0; mkFleet(); ended=false; start(); }
+    function onKeyDown(e){
+      if (e.defaultPrevented) return;
+      if (ended && e.code==='KeyR'){
+        kills=0; waveClears=0; lives=cfg.lives; bullets.length=0; ebullets.length=0;
+        fleetVX=26*cfg.speed; player.x=W/2; player.cd=0; keys.clear();
+        mkFleet(); ended=false; start();
+        return;
+      }
+      if (!running) return;
+      if (e.code==='ArrowLeft'||e.code==='ArrowRight'||e.code==='Space'){
+        e.preventDefault();
+        keys.add(e.code==='Space'?' ':e.code);
+      }
     }
     function onKeyUp(e){ keys.delete(e.code==='Space'?' ':e.code); }
 

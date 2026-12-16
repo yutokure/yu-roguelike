@@ -93,6 +93,19 @@
     return clamp(value, min, max);
   }
 
+  const MAX_NODE_XP = 10_000;
+  const GOLD_PER_XP = 40;
+
+  function maxEffectValue(type){
+    return type === 'exp' ? MAX_NODE_XP : MAX_NODE_XP * GOLD_PER_XP;
+  }
+
+  function normalizeEffectValue(type, value){
+    const amount = Number(value);
+    if (!Number.isFinite(amount)) return 0;
+    return Math.min(maxEffectValue(type), Math.abs(amount));
+  }
+
   function formatNumber(value){
     try {
       return new Intl.NumberFormat('ja-JP').format(value);
@@ -272,7 +285,7 @@
     }
 
     function getOutgoing(id){
-      return board.edges.filter(edge => edge.from === id);
+      return board.edges.filter(edge => edge.from === id && getNode(edge.to));
     }
 
     function addNodeAt(xRatio, yRatio){
@@ -516,6 +529,7 @@
       });
       typeSelect.addEventListener('change', () => {
         node.effectType = typeSelect.value;
+        node.effectValue = normalizeEffectValue(node.effectType, node.effectValue);
         renderEditorBoard();
         renderPlayBoard();
         refreshInspector();
@@ -530,12 +544,17 @@
         const valueInput = document.createElement('input');
         valueInput.type = 'number';
         valueInput.value = node.effectValue;
+        const max = maxEffectValue(node.effectType);
+        valueInput.min = '0';
+        valueInput.max = String(max);
+        valueField.textContent += `（上限 ${formatNumber(max)}）`;
         valueInput.addEventListener('input', () => {
-          node.effectValue = Number(valueInput.value) || 0;
+          node.effectValue = normalizeEffectValue(node.effectType, valueInput.value);
           renderEditorBoard();
           renderPlayBoard();
           exportBoard();
         });
+        valueInput.addEventListener('change', () => { valueInput.value = node.effectValue; });
         valueField.appendChild(valueInput);
         inspector.appendChild(valueField);
       }
@@ -754,7 +773,7 @@
           {
             const gain = Math.abs(value);
             playState.money += gain;
-            awardXp?.(Math.max(1, Math.round(gain / 40) || 1), { type: 'reward' });
+            awardXp?.(Math.max(1, Math.round(gain / GOLD_PER_XP) || 1), { type: 'reward' });
             logMessage += ` / ${formatNumber(gain)}G獲得`;
           }
           break;
@@ -766,12 +785,16 @@
         case 'exp':
           {
             const expGain = Math.abs(value);
-            awardXp?.(Math.max(1, expGain), { type: 'exp' });
+            if (expGain > 0) awardXp?.(expGain, { type: 'exp' });
             logMessage += ` / ${formatNumber(expGain)}EXP`;
           }
           break;
         case 'jump':
           if (node.jumpTargetId){
+            if (!getNode(node.jumpTargetId)){
+              logMessage += ' / ワープ先がありません';
+              break;
+            }
             if (node.jumpTargetId === node.id){
               logMessage += ' / 自分自身へのジャンプは無視されました';
               break;
@@ -803,8 +826,12 @@
     }
 
     function rollDice(){
-      if (!board.startNodeId || !getNode(board.startNodeId)){
-        alert('開始地点を設定してください');
+      if (!board.startNodeId || !getNode(board.startNodeId) || !getNode(playState.currentNodeId)){
+        alert('開始地点を設定してリセットしてください');
+        return;
+      }
+      if (!getOutgoing(playState.currentNodeId).length){
+        pushLog('進める先がありません。リセットで再スタートできます。');
         return;
       }
       const sides = Math.max(2, Number(board.diceSides) || 6);
@@ -836,7 +863,7 @@
             x: sanitizeRatio(Number(node.x), MIN_RATIO_X, MAX_RATIO_X, 0.5),
             y: sanitizeRatio(Number(node.y), MIN_RATIO_Y, MAX_RATIO_Y, 0.5),
             effectType: EFFECT_TYPES.some(type => type.id === node.effectType) ? node.effectType : 'none',
-            effectValue: Number(node.effectValue) || 0,
+            effectValue: normalizeEffectValue(node.effectType, node.effectValue),
             jumpTargetId: node.jumpTargetId || '',
             message: node.message || '',
             note: node.note || ''

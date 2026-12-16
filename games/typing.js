@@ -478,12 +478,13 @@
       sessionXp: 0,
       accuracyXp: 0,
       xpEvents: [],
-      toastTimer: null
+      toastTimer: null,
+      errorTimer: null
     };
 
     let rafId = null;
     let lastTick = null;
-    let lastInputValue = '';
+    let paused = false;
     let localeUnsubscribe = null;
 
     const wrapper = document.createElement('div');
@@ -918,7 +919,7 @@
 
     function computeAccuracy(){
       const total = state.correctChars + state.incorrectChars;
-      if (total === 0) return 1;
+      if (total === 0) return 0;
       return state.correctChars / total;
     }
 
@@ -950,12 +951,19 @@
       comboValue.textContent = '0';
     }
 
-    function handleMistype(){
-      state.incorrectChars += 1;
+    function clearMistypeEffect(){
+      clearTimeout(state.errorTimer);
+      state.errorTimer = null;
+      currentWordEl.classList.remove('typing-word-error');
+    }
+
+    function handleMistype(count){
+      state.incorrectChars += count;
       resetCombo();
       currentWordEl.classList.add('typing-word-error');
       setToast(translate('miniGames.typing.toasts.mistype', 'ミスタイプ！'), '#fca5a5');
-      setTimeout(() => currentWordEl.classList.remove('typing-word-error'), 280);
+      clearTimeout(state.errorTimer);
+      state.errorTimer = setTimeout(clearMistypeEffect, 280);
       updateStats();
     }
 
@@ -995,7 +1003,6 @@
         window.playSfx?.('pickup');
       }
       state.typed = '';
-      lastInputValue = '';
       input.value = '';
       state.currentWord = state.nextWord;
       state.nextWord = pullWord();
@@ -1005,7 +1012,7 @@
 
     function finalizeWord(){
       if (!state.running) return;
-      if (state.typed.length !== state.currentWord.length){
+      if (state.typed !== state.currentWord || input.value !== state.currentWord){
         setToast(translate('miniGames.typing.toasts.completeBeforeConfirm', '全文字をタイプしてから確定！'), '#fde68a');
         return;
       }
@@ -1021,6 +1028,7 @@
     }
 
     function resetState(){
+      clearMistypeEffect();
       state.remaining = state.timeLimit;
       state.running = false;
       state.phase = 'idle';
@@ -1039,7 +1047,6 @@
       updateTargetValue();
       updateTargetInfo(null);
       renderXpList();
-      lastInputValue = '';
       input.value = '';
       input.disabled = false;
       prepareWordQueue();
@@ -1110,11 +1117,13 @@
 
     function startTimer(){
       if (state.running) return;
+      if (state.phase === 'idle'){
+        setToast(translate('miniGames.typing.toasts.start', '60秒チャレンジ開始！がんばって！'), '#fde68a');
+      }
       state.running = true;
       state.phase = 'running';
       lastTick = null;
       rafId = requestAnimationFrame(tick);
-      setToast(translate('miniGames.typing.toasts.start', '60秒チャレンジ開始！がんばって！'), '#fde68a');
     }
 
     function stopTimer(){
@@ -1125,20 +1134,34 @@
     }
 
     function start(){
-      stopTimer();
-      resetState();
-      applyDifficultyStyles();
-      resultOverlay.classList.remove('active');
+      paused = false;
+      wrapper.inert = false;
+      if (state.phase === 'finished') return;
+      input.disabled = false;
       startTimer();
       input.focus();
     }
 
     function stop(){
+      paused = true;
       stopTimer();
+      wrapper.inert = true;
+      input.disabled = true;
+      input.value = state.typed;
+    }
+
+    function restartChallenge(){
+      if (paused) return;
+      stopTimer();
+      resetState();
+      applyDifficultyStyles();
+      resultOverlay.classList.remove('active');
+      start();
     }
 
     function destroy(){
-      stopTimer();
+      stop();
+      clearMistypeEffect();
       if (state.toastTimer){
         clearTimeout(state.toastTimer);
       }
@@ -1161,39 +1184,30 @@
       }
     }
 
-    function onInput(){
-      if (!state.running) {
-        input.value = '';
+    function onInput(event){
+      if (!state.running){
+        input.value = state.typed;
         return;
       }
+      if (event.isComposing) return;
       const value = input.value;
-      if (value.length > state.currentWord.length){
-        input.value = lastInputValue;
+      if (state.currentWord.startsWith(value)){
+        state.typed = value;
+        updateWordProgress();
         return;
       }
-      if (value.length > lastInputValue.length){
-        const index = value.length - 1;
-        const expected = state.currentWord[index] || '';
-        const entered = value[index];
-        if (entered === expected){
-          state.typed = value;
-          lastInputValue = value;
-          updateWordProgress();
-        } else {
-          input.value = lastInputValue;
-          handleMistype();
-        }
-      } else if (value.length < lastInputValue.length){
-        state.typed = value;
-        lastInputValue = value;
-        updateWordProgress();
-      } else {
-        input.value = lastInputValue;
+
+      // Validate the whole change, including paste and selection replacement.
+      let errors = 0;
+      for (let i = 0; i < value.length; i++){
+        if (value[i] !== state.currentWord[i]) errors++;
       }
+      input.value = state.typed;
+      handleMistype(errors);
     }
 
     function onKeyDown(event){
-      if (!state.running) return;
+      if (!state.running || event.isComposing) return;
       if (event.key === ' ' || event.key === 'Enter'){
         event.preventDefault();
         finalizeWord();
@@ -1201,15 +1215,15 @@
     }
 
     function onReset(){
-      start();
+      restartChallenge();
     }
 
     function onDifficultyChange(){
+      if (paused) return;
       const next = pickDifficulty(difficultySelect.value);
       if (state.difficulty !== next){
         state.difficulty = next;
-        applyDifficultyStyles();
-        start();
+        restartChallenge();
       }
     }
 
@@ -1226,7 +1240,7 @@
     }
 
     function onCloseResult(){
-      start();
+      restartChallenge();
     }
 
     input.addEventListener('input', onInput);

@@ -11,61 +11,6 @@
     HARD: { label: 'HARD', xp: 260 }
   };
 
-  const fallbackPuzzles = {
-    EASY: [
-      {
-        width: 5,
-        height: 5,
-        clues: [
-          [2, 1, 1, 1, 2],
-          [0, 0, 0, 0, 1],
-          [0, 0, 0, 0, 1],
-          [0, 0, 0, 0, 1],
-          [1, 0, 0, 0, 1]
-        ]
-      },
-      {
-        width: 5,
-        height: 5,
-        clues: [
-          [1, 3, 1, 1, 2],
-          [0, 2, 1, 1, 1],
-          [1, 1, 1, 2, 0],
-          [2, 1, 1, 2, 1],
-          [1, 0, 0, 1, 2]
-        ]
-      }
-    ],
-    NORMAL: [
-      {
-        width: 6,
-        height: 6,
-        clues: [
-          [3, 1, 1, 1, 1, 2],
-          [1, 1, 1, 0, 1, 1],
-          [0, 0, 0, 1, 2, 0],
-          [1, 1, 0, 1, 2, 1],
-          [2, 1, 1, 0, 1, 2],
-          [1, 1, 3, 2, 0, 1]
-        ]
-      }
-    ],
-    HARD: [
-      {
-        width: 8,
-        height: 6,
-        clues: [
-          [2, 1, 1, 1, 1, 1, 1, 2],
-          [1, 0, 0, 0, 0, 0, 1, 1],
-          [1, 0, 1, 1, 0, 1, 2, 0],
-          [0, 0, 1, 0, 0, 1, 2, 1],
-          [0, 1, 2, 0, 1, 0, 1, 2],
-          [0, 0, 1, 1, 3, 2, 0, 1]
-        ]
-      }
-    ]
-  };
-
   const difficultySettings = {
     EASY: { width: 5, height: 5, minLoopLength: 12 },
     NORMAL: { width: 6, height: 6, minLoopLength: 16 },
@@ -95,9 +40,10 @@
   }
 
   function buildRandomLoop(width, height, minLength){
-    const maxAttempts = 160;
+    let remainingNodes = 3500;
+    const maxAttempts = 40;
     const vertexCount = (width + 1) * (height + 1);
-    for (let attempt = 0; attempt < maxAttempts; attempt++){
+    for (let attempt = 0; attempt < maxAttempts && remainingNodes > 0; attempt++){
       const start = {
         x: Math.floor(Math.random() * (width + 1)),
         y: Math.floor(Math.random() * (height + 1))
@@ -109,7 +55,8 @@
       let found = null;
 
       function dfs(current){
-        if (found) return true;
+        if (remainingNodes <= 0) return false;
+        remainingNodes--;
         if (path.length >= targetLength){
           const neighbors = getVertexNeighbors(current, width, height);
           if (neighbors.some(n => n.x === start.x && n.y === start.y)){
@@ -121,6 +68,7 @@
         for (const next of nextOptions){
           const key = `${next.x},${next.y}`;
           if (visited.has(key)) continue;
+          if (remainingNodes <= 0) break;
           visited.add(key);
           path.push(next);
           if (dfs(next)) return true;
@@ -159,11 +107,25 @@
     return { hEdges, vEdges };
   }
 
+  // A rectangular fallback is a valid single loop by construction. Its
+  // perimeter meets the same minimum length; no search is needed.
+  function fallbackLoop(width, height, minLoopLength){
+    const w = Math.min(width - 1, Math.ceil(minLoopLength / 4));
+    const h = Math.ceil(minLoopLength / 2) - w;
+    const x = Math.floor(Math.random() * (width - w + 1));
+    const y = Math.floor(Math.random() * (height - h + 1));
+    const loop = [];
+    for (let i = 0; i < w; i++) loop.push({ x: x + i, y });
+    for (let i = 0; i < h; i++) loop.push({ x: x + w, y: y + i });
+    for (let i = w; i > 0; i--) loop.push({ x: x + i, y: y + h });
+    for (let i = h; i > 0; i--) loop.push({ x, y: y + i });
+    return loop;
+  }
+
   function generatePuzzle(diff){
     const settings = difficultySettings[diff] || difficultySettings.NORMAL;
     const { width, height, minLoopLength } = settings;
-    const loop = buildRandomLoop(width, height, minLoopLength);
-    if (!loop) return null;
+    const loop = buildRandomLoop(width, height, minLoopLength) || fallbackLoop(width, height, minLoopLength);
     const { hEdges, vEdges } = convertPathToEdges(loop, width, height);
     const clues = createMatrix(height, width, null);
     for (let y = 0; y < height; y++){
@@ -508,11 +470,13 @@
 
     let inputMode = 'line'; // 'line' or 'cross'
     modeLine.addEventListener('click', () => {
+      if (!running) return;
       inputMode = 'line';
       modeLine.classList.add('active');
       modeCross.classList.remove('active');
     });
     modeCross.addEventListener('click', () => {
+      if (!running) return;
       inputMode = 'cross';
       modeCross.classList.add('active');
       modeLine.classList.remove('active');
@@ -591,14 +555,10 @@
     };
     if (typeof window !== 'undefined'){
       window.addEventListener('pointerup', pointerUpHandler);
+      window.addEventListener('pointercancel', pointerUpHandler);
     }
 
-    function pickPuzzle(diff){
-      const generated = generatePuzzle(diff);
-      if (generated) return generated;
-      const pool = fallbackPuzzles[diff] || fallbackPuzzles.NORMAL;
-      return pool[Math.floor(Math.random() * pool.length)];
-    }
+    let running = false;
 
     function rebuildBoard(){
       if (!currentPuzzle) return;
@@ -666,6 +626,7 @@
 
     function setupEdgeInteraction(edge, type, y, x){
       edge.addEventListener('pointerdown', ev => {
+        if (!running) return;
         ev.preventDefault();
         const markMode = ev.button === 2 || ev.altKey || inputMode === 'cross';
         pointerState.active = true;
@@ -681,7 +642,7 @@
     }
 
     function handleEdgeInput(type, y, x, markMode, options = {}){
-      if (!currentPuzzle) return;
+      if (!running || !currentPuzzle) return;
       const matrix = type === 'h' ? hState : vState;
       const prev = matrix[y][x];
       let next;
@@ -697,7 +658,17 @@
       updateEdgeVisual(type, y, x);
       updateClues();
       updateInfo();
-      checkSolved();
+      const wasSolved = solved;
+      const hadReward = rewardGiven;
+      solved = checkSolved();
+      if (solved && !wasSolved){
+        const reward = difficultyMap[currentDifficulty]?.xp || 120;
+        status.textContent = hadReward
+          ? text('.status.solvedAlready', '完全なループ！')
+          : text('.status.solved', `完全なループ！ +${reward}EXP`);
+      } else if (!solved && wasSolved){
+        status.textContent = text('.status.playing', '数字に合わせて1つのループを作りましょう。');
+      }
     }
 
     function updateEdgeVisual(type, y, x){
@@ -784,9 +755,6 @@
           const clue = clues[y][x];
           if (clue == null) continue;
           if (countAroundCell(x, y) !== clue){
-            if (solved){
-              solved = false;
-            }
             return false;
           }
         }
@@ -846,19 +814,17 @@
       }
 
       if (!rewardGiven){
-        solved = true;
         rewardGiven = true;
         const reward = difficultyMap[currentDifficulty]?.xp || 120;
         if (typeof awardXp === 'function'){
           try { awardXp(reward); } catch {}
         }
-        status.textContent = text('.status.solved', `完全なループ！ +${reward}EXP`);
       }
       return true;
     }
 
     function refreshPuzzle(){
-      currentPuzzle = pickPuzzle(currentDifficulty);
+      currentPuzzle = generatePuzzle(currentDifficulty);
       solved = false;
       rewardGiven = false;
       status.textContent = text('.status.new', '新しい盤面を読み込みました。');
@@ -890,6 +856,7 @@
     }
 
     difficultySelect.addEventListener('change', () => {
+      if (!running) return;
       const next = difficultySelect.value;
       if (difficultyMap[next]){
         currentDifficulty = next;
@@ -898,19 +865,30 @@
     });
 
     newButton.addEventListener('click', () => {
+      if (!running) return;
       refreshPuzzle();
     });
 
     resetButton.addEventListener('click', () => {
+      if (!running) return;
       resetBoard();
     });
 
     refreshPuzzle();
 
+    function setRunning(active){
+      running = active;
+      pointerState.active = false;
+      difficultySelect.disabled = newButton.disabled = resetButton.disabled = modeLine.disabled = modeCross.disabled = !active;
+    }
     return {
+      start: () => setRunning(true),
+      stop: () => setRunning(false),
       destroy(){
+        setRunning(false);
         if (typeof window !== 'undefined'){
           window.removeEventListener('pointerup', pointerUpHandler);
+          window.removeEventListener('pointercancel', pointerUpHandler);
         }
         wrapper.remove();
       }

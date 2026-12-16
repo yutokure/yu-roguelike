@@ -87,8 +87,8 @@
       rotateFaceCW(cube.L);
       const t = [cube.U[0], cube.U[3], cube.U[6]];
       [cube.U[0], cube.U[3], cube.U[6]] = [cube.B[8], cube.B[5], cube.B[2]];
-      [cube.B[8], cube.B[5], cube.B[2]] = [cube.D[6], cube.D[3], cube.D[0]];
-      [cube.D[6], cube.D[3], cube.D[0]] = [cube.F[0], cube.F[3], cube.F[6]];
+      [cube.B[8], cube.B[5], cube.B[2]] = [cube.D[0], cube.D[3], cube.D[6]];
+      [cube.D[0], cube.D[3], cube.D[6]] = [cube.F[0], cube.F[3], cube.F[6]];
       [cube.F[0], cube.F[3], cube.F[6]] = t;
     },
     R(cube){
@@ -428,6 +428,7 @@
     const scrambleButton = createButton(text('.controls.scramble', '再スクランブル'));
     scrambleButton.style.marginTop = '6px';
     const scrambleHandler = () => {
+      if (hostPaused) return;
       newScramble();
     };
     scrambleButton.addEventListener('click', scrambleHandler);
@@ -546,7 +547,7 @@
     }
 
     function undoLastMove(){
-      if (solved) return;
+      if (!running || solved) return;
       if (!moveHistory.length) return;
       const last = moveHistory.pop();
       const inverse = inverseMove(last);
@@ -582,11 +583,20 @@
       updateStatus();
     }
 
+    let hostPaused = false;
+
     function start(){
-      newScramble();
+      hostPaused = false;
+      if (!scrambleSequence.length) newScramble();
+      else {
+        running = !solved;
+        if (running) disableHostRestart();
+        updateStatus();
+      }
     }
 
     function stop(opts = {}){
+      hostPaused = true;
       if (!running) return;
       running = false;
       if (!opts.keepShortcutsDisabled){

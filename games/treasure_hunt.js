@@ -223,6 +223,8 @@
     let bestTime = null;
     let treasurePulse = 0;
     let generating = false;
+    let destroyed = false;
+    let stageRetry = null;
     let currentStatus = { type: null, data: null };
     let lastResultState = null;
     let localeUnsubscribe = null;
@@ -339,7 +341,9 @@
       const expValue = formatNumberLocalized(totalExp, integerFormatOptions);
       roundLabel.textContent = translate('games.treasureHunt.labels.round', () => `ラウンド: ${roundValue}`, { value: roundValue });
       timerLabel.textContent = translate('games.treasureHunt.labels.time', () => `タイム: ${timeValue}`, { value: timeValue });
-      distanceLabel.textContent = translate('games.treasureHunt.labels.distance', () => `距離: ${distanceValue}`, { value: distanceValue });
+      const language = (i18n?.getLocale?.() || document.documentElement.lang || 'ja').split('-')[0];
+      const initialDistance = { ja: '開始地点からの距離', zh: '起点距離' }[language] || 'Starting distance';
+      distanceLabel.textContent = translate('games.treasureHunt.labels.startingDistance', () => `${initialDistance}: ${distanceValue}`, { value: distanceValue });
       expLabel.textContent = translate('games.treasureHunt.labels.totalExp', () => `合計EXP: ${expValue}`, { value: expValue });
     }
 
@@ -570,11 +574,13 @@
     }
 
     function generateStage(){
+      if (destroyed || generating) return;
+      clearTimeout(stageRetry);
+      stageRetry = null;
       if (!dungeonApi || typeof dungeonApi.generateStage !== 'function'){
         setStatusState('noApi');
         return;
       }
-      if (generating) return;
       generating = true;
       setStatusState('generating');
       const stageTilesX = Math.max(8, Math.round(BASE_STAGE_SIZE.tilesX * difficultyConfig.stageScale));
@@ -582,6 +588,7 @@
       const cameraViewX = Math.max(8, Math.round(BASE_CAMERA_VIEW.tilesX / Math.max(1, difficultyConfig.cameraZoom)));
       const cameraViewY = Math.max(8, Math.round(BASE_CAMERA_VIEW.tilesY / Math.max(1, difficultyConfig.cameraZoom)));
       dungeonApi.generateStage({ type: 'mixed', tilesX: stageTilesX, tilesY: stageTilesY, tileSize: 18 }).then((generated) => {
+        if (destroyed) return;
         stage = generated;
         background = dungeonApi.renderStage(stage, { tileSize: stage.tileSize, showGrid: false });
         camera = stage.createCamera({ viewTilesX: cameraViewX, viewTilesY: cameraViewY });
@@ -606,7 +613,7 @@
           generating = false;
           stageReady = false;
           runInitialized = false;
-          setTimeout(generateStage, 100);
+          stageRetry = setTimeout(generateStage, 100);
           return;
         }
         roundNumber += 1;
@@ -622,6 +629,7 @@
         generating = false;
         if (pendingStart) startLoop();
       }).catch((error) => {
+        if (destroyed) return;
         console.error(error);
         setStatusState('generateFailed');
         generating = false;
@@ -669,8 +677,9 @@
     }
 
     function destroy(){
-      cancelAnimationFrame(raf);
-      enableHost();
+      destroyed = true;
+      clearTimeout(stageRetry);
+      stopLoop();
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('keyup', onKeyUp);
       startBtn.removeEventListener('click', onStart);

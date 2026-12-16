@@ -90,10 +90,11 @@
     let openedSafe = 0; // for score
     let running = false, ended = false;
     let startTime = 0, clearTime = 0;
+    let elapsedBeforePause = 0, timer = 0, won = false;
 
     function initBoard(){
       board = Array.from({length:cfg.h},()=>Array.from({length:cfg.w},()=>({mine:false,open:false,flag:false,num:0})));
-      firstClickDone = false; openedSafe = 0; ended=false; clearTime=0; startTime=Date.now();
+      firstClickDone = false; openedSafe = 0; won=false; ended=false; clearTime=0; elapsedBeforePause=0; startTime=Date.now();
     }
     initBoard();
 
@@ -129,7 +130,12 @@
         }
       }
       // top info
-      const elapsed = Math.floor(((ended?clearTime:Date.now()) - startTime)/1000);
+      drawTime();
+    }
+
+    function drawTime(){
+      const elapsedMs = ended ? clearTime - startTime : (running ? Date.now() - startTime : elapsedBeforePause);
+      const elapsed = Math.floor(elapsedMs/1000);
       const bombsLeft = cfg.m - (function(){ let f=0; forEachCell((x,y,c)=>{ if(c.flag) f++; }); return f; })();
       const difficultyLabel = text(`.difficulty.${String(difficulty || '').toLowerCase()}`, difficulty);
       const minesValue = formatNumber(cfg.m);
@@ -179,14 +185,15 @@
       if (!ended){
         ended = true;
         clearTime = Date.now();
-        shortcuts?.enableKey('r');
+        clearInterval(timer);
+        timer = 0;
       }
     }
 
     function handleOpen(x,y){ if(ended) return; const c=board[y][x]; if(c.open||c.flag) return; if(!firstClickDone){ placeMines(x,y); firstClickDone=true; }
       if(c.mine){ c.open=true; concludeGame(); draw(); return; }
       const newly = floodOpen(x,y); if(newly>0){ openedSafe += newly; awardXp(newly*0.1, { type:'open' }); }
-      if(checkClear()){ concludeGame(); awardXp(cfg.bonus, { type:'clear' }); }
+      if(checkClear()){ won = true; concludeGame(); awardXp(cfg.bonus, { type:'clear' }); }
       draw();
     }
 
@@ -198,16 +205,42 @@
     function onContext(e){ e.preventDefault(); if(!running) return; const p=eventToCell(e); if(!p) return; toggleFlag(p.x,p.y); }
     function onKey(e){ if(e.key==='r' || e.key==='R'){ e.preventDefault(); restart(); } }
 
-    function start(){ if(running) return; running=true; shortcuts?.disableKey('r'); canvas.addEventListener('click', onClick); canvas.addEventListener('contextmenu', onContext); document.addEventListener('keydown', onKey); btnR.onclick = restart; draw(); }
-    function stop(opts = {}){ if(!running) return; running=false; canvas.removeEventListener('click', onClick); canvas.removeEventListener('contextmenu', onContext); document.removeEventListener('keydown', onKey); if(!opts.keepShortcutsDisabled){ shortcuts?.enableKey('r'); } }
+    function start(){
+      if (running) return;
+      running = true;
+      if (!ended){
+        startTime = Date.now() - elapsedBeforePause;
+        timer = setInterval(drawTime, 1000);
+      }
+      // Both live and completed boards use the in-game restart button/key.
+      shortcuts?.disableKey('r');
+      canvas.addEventListener('click', onClick);
+      canvas.addEventListener('contextmenu', onContext);
+      document.addEventListener('keydown', onKey);
+      btnR.onclick = restart;
+      btnR.disabled = false;
+      draw();
+    }
+    function stop(opts = {}){
+      if (!running) return;
+      if (!ended) elapsedBeforePause = Date.now() - startTime;
+      running = false;
+      clearInterval(timer);
+      timer = 0;
+      btnR.disabled = true;
+      canvas.removeEventListener('click', onClick);
+      canvas.removeEventListener('contextmenu', onContext);
+      document.removeEventListener('keydown', onKey);
+      if (!opts.keepShortcutsDisabled) shortcuts?.enableKey('r');
+    }
     function destroy(){
       try { stop(); } catch {}
       try { detachLocale && detachLocale(); } catch {}
       detachLocale = null;
       try { wrapper.remove(); } catch {}
     }
-    function restart(){ stop({ keepShortcutsDisabled: true }); initBoard(); start(); }
-    function getScore(){ return ended && openedSafe>0 ? Math.floor(1000000/Math.max(1,(clearTime-startTime))) : openedSafe; }
+    function restart(){ if (!running) return; stop({ keepShortcutsDisabled: true }); initBoard(); start(); }
+    function getScore(){ return won ? Math.floor(1000000/Math.max(1,(clearTime-startTime))) : openedSafe; }
 
     return { start, stop, destroy, getScore };
   }

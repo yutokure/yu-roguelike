@@ -145,6 +145,7 @@
     root.appendChild(wrapper);
 
     let running = false;
+    let begun = false;
     let raf = 0;
     let lastTs = 0;
     let progress = 0;
@@ -229,7 +230,7 @@
     }
 
     function keyDown(e){
-      if (e.repeat) return;
+      if (!running || e.repeat) return;
       if (e.code === 'Space' || e.key === 'ArrowUp' || e.key === 'Up'){
         e.preventDefault();
         moving = true;
@@ -376,16 +377,13 @@
     }
 
     function start(){
-      if (running) return;
-      if (success || fail){
-        progress = 0;
-        success = false;
-        fail = false;
+      if (running || success || fail) return;
+      if (!begun){
+        begun = true;
+        scheduleGuard('safe');
       }
-      timeElapsed = 0;
       updateProgressDisplay();
       running = true;
-      scheduleGuard('safe');
       setStatus('running');
       lastTs = 0;
       lastMovingReported = null;
@@ -398,6 +396,8 @@
     function stop(){
       if (!running) return;
       running = false;
+      moving = false;
+      updateMovementIndicator();
       cancelAnimationFrame(raf);
       enableHost();
       setStatus('pause');

@@ -365,6 +365,7 @@
       const btn = document.createElement('button');
       btn.className = 'pit';
       btn.dataset.owner = owner;
+      btn.disabled = owner !== 'player';
       btn.dataset.index = String(index);
       const sub = document.createElement('div');
       sub.className = 'sub';
@@ -372,7 +373,7 @@
       updatePitLabel(owner, index);
       btn.appendChild(sub);
       btn.addEventListener('click', () => {
-        if (!state.running || state.locked || state.current !== 'player') return;
+        if (owner !== 'player' || !state.running || state.locked || state.current !== 'player') return;
         const pitIdx = Number(btn.dataset.index);
         if (state.pits.player[pitIdx] === 0) return;
         executeTurn('player', pitIdx);
@@ -855,7 +856,6 @@
     function start(){
       if (state.running) return;
       state.running = true;
-      resetState();
       updateBoard();
       if (state.current === 'ai') scheduleAi();
     }
@@ -881,6 +881,7 @@
       return state.stores.player;
     }
 
+    resetState();
     return { start, stop, destroy, getScore };
   }
 

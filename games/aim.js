@@ -129,8 +129,15 @@
       }
     }
 
-    function onMove(e){ const rect = canvas.getBoundingClientRect(); mx = e.clientX - rect.left; my = e.clientY - rect.top; }
-    function onClick(e){ const rect = canvas.getBoundingClientRect(); const x = e.clientX - rect.left; const y = e.clientY - rect.top; tryHit(x,y); }
+    function pointOnCanvas(e){
+      const rect = canvas.getBoundingClientRect();
+      return [(e.clientX - rect.left) * W / rect.width, (e.clientY - rect.top) * H / rect.height];
+    }
+    function onMove(e){ [mx, my] = pointOnCanvas(e); }
+    function onClick(e){
+      if (!running || ended || e.button !== 0) return;
+      tryHit(...pointOnCanvas(e));
+    }
     function onKey(e){ if ((e.key==='r'||e.key==='R') && ended){ e.preventDefault(); reset(); start(); } }
 
     function disableHostRestart(){
@@ -160,21 +167,21 @@
       running = false;
     }
     function loop(ts){ const now = ts*0.001; const dt = Math.min(0.033, now-(last||now)); last=now; if(running){ step(dt); draw(); raf=requestAnimationFrame(loop); } }
-    function start(){ if(running) return; running=true; ended=false; disableHostRestart(); last=0; raf=requestAnimationFrame(loop); }
+    function start(){ if(running || ended) return; running=true; disableHostRestart(); last=0; raf=requestAnimationFrame(loop); }
     function stop(opts = {}){ if(!running) return; running=false; cancelAnimationFrame(raf); if(!opts.keepShortcutsDisabled){ enableHostRestart(); } }
     const detachLocale = localization && typeof localization.onChange === 'function'
       ? localization.onChange(() => { try { draw(); } catch {} })
       : null;
 
     function destroy(){
-      try{ stop(); canvas.remove(); canvas.removeEventListener('mousemove', onMove); canvas.removeEventListener('mousedown', onClick); document.removeEventListener('keydown', onKey); }catch{}
+      try{ stop(); canvas.remove(); canvas.removeEventListener('pointermove', onMove); canvas.removeEventListener('pointerdown', onClick); document.removeEventListener('keydown', onKey); }catch{}
       try{ detachLocale && detachLocale(); }catch{}
     }
     function getScore(){ return hits*10; }
 
-    canvas.addEventListener('mousemove', onMove);
-    canvas.addEventListener('mousedown', onClick);
-    document.addEventListener('keydown', onKey, { passive:false });
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerdown', onClick);
+    if (!shortcuts) document.addEventListener('keydown', onKey, { passive:false });
     reset();
     return { start, stop, destroy, getScore };
   }

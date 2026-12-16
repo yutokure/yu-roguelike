@@ -34,7 +34,11 @@ test('hidden achievements, incremental logs, popup expiry and save checkpoints',
             window.testGame = {
                 addMessage, addSeparator, popups, addPopup, drawPopups,
                 currentGeneratorHazards, grantExpFromEnemy, recordAchievementEvent,
-                onPlayerActionCommitted, enemyTurn, awardXpFromMini, player, sandboxRuntime, handlePlayerDeath
+                onPlayerActionCommitted, enemyTurn, player, sandboxRuntime, handlePlayerDeath,
+                miniAward(n) {
+                    __miniSession ||= { id: 'test', closing: false };
+                    return awardXpFromMini(__miniSession, n);
+                }
             };
         })().catch((error) => {`));
         const game = window.testGame;
@@ -109,9 +113,11 @@ test('hidden achievements, incremental logs, popup expiry and save checkpoints',
         game.enemyTurn();
         assert.equal(writes, 2);
         assert.equal(saved().player.hp, game.player.hp);
-        game.awardXpFromMini(10, { gameId: 'test' });
+        for (let i = 0; i < 20; i++) assert.equal(game.miniAward(0.5), 0.5);
         await Promise.resolve();
-        assert.equal(writes, 3);
+        assert.equal(writes, 2, 'fractional rewards do not write one full save per award');
+        window.dispatchEvent(new window.Event('pagehide'));
+        assert.equal(writes, 3, 'pagehide persists approved rewards immediately');
         assert.equal(saved().miniExp.records.test.totalExpEarned, 10);
         game.handlePlayerDeath('defeat');
         Object.defineProperty(document, 'hidden', { value: true, configurable: true });

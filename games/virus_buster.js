@@ -151,10 +151,8 @@
       fallTimer = 0;
       lockTimer = 0;
       if (collides(current.x, current.y, current.dir)){
-        current.y -= 1;
-        if (collides(current.x, current.y, current.dir)){
-          gameOver();
-        }
+        current = null;
+        gameOver();
       }
     }
 
@@ -253,7 +251,7 @@
       });
       if (!hasVisible){
         current = null;
-        spawnCapsule();
+        gameOver();
         return;
       }
       const id = current.id;
@@ -529,8 +527,11 @@
       enableHostRestart();
     }
 
+    let hostPaused = false;
+
     function start(){
-      if (running) return;
+      hostPaused = false;
+      if (running || ended) return;
       disableHostRestart();
       running = true;
       lastTime = performance.now();
@@ -538,7 +539,9 @@
     }
 
     function stop(){
+      hostPaused = true;
       running = false;
+      softDropHold = false;
       if (raf){
         cancelAnimationFrame(raf);
         raf = 0;
@@ -555,7 +558,7 @@
       update(dt);
       updateEffects(dt);
       draw();
-      raf = requestAnimationFrame(tick);
+      if (running) raf = requestAnimationFrame(tick);
     }
 
     function update(dt){
@@ -940,7 +943,8 @@
     }
 
     function keydown(e){
-      if (ended && e.code !== 'KeyR') return;
+      if (hostPaused) return;
+      if (e.defaultPrevented || (!running && (!ended || e.code !== 'KeyR'))) return;
       if (['ArrowLeft','ArrowRight','ArrowDown','ArrowUp','Space','KeyZ','KeyX','KeyR'].includes(e.code)){
         e.preventDefault();
       }
@@ -985,7 +989,7 @@
       return { level, virusesLeft: remainingViruses, cleared: totalVirusCleared };
     }
 
-    return { start, stop, destroy, getScore };
+    return { start, stop, destroy, getScore, getRecordScore: () => totalVirusCleared };
   }
 
   window.registerMiniGame({

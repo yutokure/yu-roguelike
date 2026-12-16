@@ -1,6 +1,7 @@
 (function(){
   /** MiniExp: Triomino Columns (トリオミノコラムス) */
   function create(root, awardXp, opts){
+    const shortcuts = opts?.shortcuts;
     const i18n = typeof window !== 'undefined' ? window.I18n : null;
     const I18N_PREFIX = 'games.triominoColumns';
 
@@ -108,7 +109,7 @@
         },
         {
           label: text('menu.options.vs2p.label', 'VS.2P - ふたりで対戦'),
-          desc: text('menu.options.vs2p.description', 'ローカル対戦用（WASD + JK）'),
+          desc: text('menu.options.vs2p.controls', '2P: A/D/S/F, W/R/E, Q'),
           handler: () => startMode('VS_2P')
         }
       ];
@@ -424,6 +425,7 @@
 
     let currentMode = null;
     let running = false;
+    let pauseStartedAt = null;
     let rafHandle = 0;
     let lastTs = 0;
     let boards = [];
@@ -957,7 +959,7 @@
       if (!result) return;
       if (result.totalCleared > 0) {
         boardState.stats.lines += result.totalCleared;
-        awardXp(result.totalCleared * 0.6, { type: 'clear', cells: result.totalCleared, mode: currentMode });
+        if (!boardState.cpu) awardXp(result.totalCleared * 0.6, { type: 'clear', cells: result.totalCleared, mode: currentMode });
         addBoardFloatingText(
           boardState,
           text('floating.clear', params => `${params.count} CLEAR`, { count: result.totalCleared }),
@@ -967,7 +969,7 @@
       if (result.combo >= 2) {
         boardState.stats.combos += 1;
         showInfo(text('messages.combo', params => `${params.target}: ${params.combo}連鎖!`, { target: boardState.name, combo: result.combo }));
-        awardXp(result.combo * 2, { type: 'combo', combo: result.combo });
+        if (!boardState.cpu) awardXp(result.combo * 2, { type: 'combo', combo: result.combo });
         addBoardFloatingText(
           boardState,
           text('floating.combo', params => `${params.combo}連鎖!`, { combo: result.combo }),
@@ -1093,7 +1095,12 @@
       hideOverlay();
       if (mode !== 'VS_CPU') vsCpuState = null;
       setupMode(mode, opts);
+      runMatch();
+    }
+
+    function runMatch(){
       running = true;
+      if (currentMode === 'VS_2P') shortcuts?.disableKey('r');
       lastTs = 0;
       rafHandle = requestAnimationFrame(loop);
     }
@@ -1235,7 +1242,7 @@
     document.addEventListener('keyup', onKeyUp);
 
     function onKeyDown(e){
-      if (!running || !currentMode) return;
+      if (e.defaultPrevented || !running || !currentMode) return;
       if (currentMode === 'ENDLESS' || currentMode === 'VS_CPU') handlePlayerInput(boards[0], e, true);
       else if (currentMode === 'VS_2P') {
         handlePlayerInput(boards[0], e, true, KEYMAP_P1);
@@ -1244,7 +1251,7 @@
     }
 
     function onKeyUp(e){
-      if (!running || !currentMode) return;
+      if (e.defaultPrevented || !running || !currentMode) return;
       if (currentMode === 'ENDLESS' || currentMode === 'VS_CPU') handlePlayerInput(boards[0], e, false);
       else if (currentMode === 'VS_2P') {
         handlePlayerInput(boards[0], e, false, KEYMAP_P1);
@@ -1452,7 +1459,7 @@
         if (alive.length === 1){
           const winner = alive[0];
           winner.stats.wins += 1;
-          awardXp(40, { type: 'victory', mode: currentMode, name: winner.name });
+          if (!winner.cpu) awardXp(40, { type: 'victory', mode: currentMode, name: winner.name });
           finishGame(text('results.victoryTitle', params => `${params.name} Win!`, { name: winner.name }), winner);
         } else if (alive.length === 0) {
           finishGame(text('results.drawTitle', 'Draw'), null);
@@ -1462,6 +1469,7 @@
 
     function finishGame(message, winner){
       running = false;
+      if (currentMode === 'VS_2P') shortcuts?.enableKey('r');
       showInfo(message);
       const now = nowMs();
       if (currentMode === 'ENDLESS'){
@@ -1996,8 +2004,26 @@
       ctx.closePath();
     }
 
-    function destroy(){
+    function start(){
+      wrapper.inert = false;
+      if (pauseStartedAt == null) return;
+      if (vsCpuState) vsCpuState.matchStart += nowMs() - pauseStartedAt;
+      pauseStartedAt = null;
+      runMatch();
+    }
+
+    function stop(){
+      wrapper.inert = true;
+      if (!running) return;
+      pauseStartedAt = nowMs();
+      running = false;
       cancelAnimationFrame(rafHandle);
+      for (const board of boards) board.inputs = createInputState();
+      if (currentMode === 'VS_2P') shortcuts?.enableKey('r');
+    }
+
+    function destroy(){
+      stop();
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('keyup', onKeyUp);
       try { wrapper.remove(); } catch {}
@@ -2005,7 +2031,7 @@
 
     draw();
 
-    return { start(){}, stop(){ running = false; }, destroy };
+    return { start, stop, destroy };
   }
 
   window.registerMiniGame({

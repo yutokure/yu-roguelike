@@ -186,15 +186,13 @@
       biggestWin: 0,
       history: [],
       slotSpinInterval: null,
-      slotStopTimer: null,
-      slotBusy: false,
       diceInterval: null,
-      diceStopTimer: null,
-      diceRolling: false,
       rouletteRotation: 0,
-      rouletteSpinning: false,
-      rouletteSpinTimer: null,
-      rouletteBallTimer: null
+      outcomeTimer: null,
+      historyHighlightTimer: null,
+      revealOutcome: null,
+      started: false,
+      paused: false
     };
 
     const localization = (opts && opts.localization) || (typeof window !== 'undefined' && typeof window.createMiniGameLocalization === 'function'
@@ -408,7 +406,11 @@
       const firstItem = historyList.querySelector('li');
       if (firstItem){
         firstItem.classList.add('new');
-        setTimeout(() => firstItem.classList.remove('new'), 600);
+        clearTimeout(state.historyHighlightTimer);
+        state.historyHighlightTimer = setTimeout(() => {
+          state.historyHighlightTimer = null;
+          firstItem.classList.remove('new');
+        }, 600);
       }
     }
 
@@ -461,22 +463,15 @@
 
     function stopSlotTimers(){
       if (state.slotSpinInterval){ clearInterval(state.slotSpinInterval); state.slotSpinInterval = null; }
-      if (state.slotStopTimer){ clearTimeout(state.slotStopTimer); state.slotStopTimer = null; }
-      state.slotBusy = false;
       slotPanel.classList.remove('running');
     }
 
     function stopDiceTimers(){
       if (state.diceInterval){ clearInterval(state.diceInterval); state.diceInterval = null; }
-      if (state.diceStopTimer){ clearTimeout(state.diceStopTimer); state.diceStopTimer = null; }
-      state.diceRolling = false;
       diceEls.forEach(el => el.classList.remove('roll'));
     }
 
     function stopRouletteSpin(forceReset){
-      if (state.rouletteSpinTimer){ clearTimeout(state.rouletteSpinTimer); state.rouletteSpinTimer = null; }
-      if (state.rouletteBallTimer){ clearTimeout(state.rouletteBallTimer); state.rouletteBallTimer = null; }
-      state.rouletteSpinning = false;
       if (spinButton) spinButton.disabled = false;
       if (rouletteBall){
         rouletteBall.classList.remove('rolling');
@@ -487,9 +482,7 @@
         if (rouletteTrack){
           rouletteTrack.style.transition = 'none';
           rouletteTrack.style.transform = 'rotate(0deg)';
-          const restore = () => { if (rouletteTrack) rouletteTrack.style.transition = ''; };
-          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore);
-          else setTimeout(restore, 0);
+
         }
         if (rouletteNumberEl) rouletteNumberEl.textContent = '--';
         if (rouletteColorEl){
@@ -503,9 +496,29 @@
       }
     }
 
-    function applyDelta(delta){
-      state.netExp += delta;
-      if (delta > 0) state.biggestWin = Math.max(state.biggestWin, delta);
+    function settle(bet, payout){
+      // Funds and outcome are fixed in the same turn. Only the animation is
+      // delayed, so leaving cannot keep a debit while losing its matching payout.
+      const delta = payout - bet;
+      const net = delta === 0 ? 0 : Number(awardXp(delta)) || 0;
+      state.netExp += net;
+      if (payout > 0 && (net !== 0 || delta === 0)){
+        state.biggestWin = Math.max(state.biggestWin, bet + net);
+      }
+      return net;
+    }
+
+    function revealAfter(delay, callback){
+      state.revealOutcome = callback;
+      state.outcomeTimer = setTimeout(reveal, delay);
+    }
+
+    function reveal(){
+      clearTimeout(state.outcomeTimer);
+      state.outcomeTimer = null;
+      const callback = state.revealOutcome;
+      state.revealOutcome = null;
+      callback?.();
       updateSessionHud();
     }
 
@@ -577,19 +590,10 @@
 
     function handleRoulette(){
       clampBet();
-      const bet = getBetAmount();
-      if (state.rouletteSpinning){ setStatusMessage('status.rouletteBusy', 'ルーレットが回転中です…', 'warn'); return; }
-      if (bet <= 0){ setStatusMessage('status.betRequired', 'ベット額を入力してください。', 'warn'); return; }
-      if (getBalance() <= 0){ setStatusMessage('status.noExp', '利用可能なEXPがありません。', 'warn'); return; }
-      const spendDelta = awardXp(-bet);
-      if (!spendDelta){
-        renderBalance();
-        setStatusMessage('status.notEnoughExp', 'EXPが不足しています。', 'warn');
-        return;
-      }
-      const actualBet = Math.abs(Math.round(spendDelta));
-      applyDelta(spendDelta);
-      state.rouletteSpinning = true;
+      const actualBet = getBetAmount();
+      if (state.paused) return;
+      if (state.revealOutcome){ setStatusMessage('status.rouletteBusy', 'ルーレットが回転中です…', 'warn'); return; }
+      if (actualBet <= 0){ setStatusMessage('status.betRequired', 'ベット額を入力してください。', 'warn'); return; }
       if (spinButton) spinButton.disabled = true;
       setStatusMessage('status.rouletteSpinning', 'ルーレットを回しています…', 'info');
       if (activeRouletteMarker){
@@ -621,19 +625,8 @@
       if (finalRotation <= minRotation) finalRotation += 360;
       state.rouletteRotation = finalRotation;
       if (rouletteTrack){
-        const applyRotation = () => {
-          if (!rouletteTrack) return;
-          rouletteTrack.style.transition = `transform ${ROULETTE_SPIN_MS / 1000}s cubic-bezier(0.22,0.61,0.35,1)`;
-          rouletteTrack.style.transform = `rotate(${finalRotation}deg)`;
-        };
-        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(applyRotation);
-        else setTimeout(applyRotation, 0);
-      }
-      if (rouletteBall){
-        state.rouletteBallTimer = setTimeout(() => {
-          if (rouletteBall) rouletteBall.classList.remove('rolling');
-          state.rouletteBallTimer = null;
-        }, ROULETTE_SPIN_MS);
+        rouletteTrack.style.transition = `transform ${ROULETTE_SPIN_MS / 1000}s cubic-bezier(0.22,0.61,0.35,1)`;
+        rouletteTrack.style.transform = `rotate(${finalRotation}deg)`;
       }
 
       const type = betTypeSelect.value;
@@ -649,15 +642,9 @@
         });
       };
 
-      state.rouletteSpinTimer = setTimeout(() => {
-        let gainDelta = 0;
-        const payout = hitInfo.multiplier > 0 ? Math.round(actualBet * hitInfo.multiplier) : 0;
-        if (payout > 0){
-          const gained = awardXp(payout);
-          gainDelta = Number(gained)||0;
-          applyDelta(gainDelta);
-        }
-        const net = spendDelta + gainDelta;
+      const net = settle(actualBet, Math.round(actualBet * hitInfo.multiplier));
+      revealAfter(ROULETTE_SPIN_MS, () => {
+        if (rouletteTrack) rouletteTrack.style.transition = 'none';
         const tone = net > 0 ? 'win' : (net < 0 ? 'loss' : 'info');
         if (rouletteNumberEl) rouletteNumberEl.textContent = String(result);
         if (rouletteColorEl){
@@ -697,9 +684,8 @@
         });
         renderBalance();
         setBetValue(actualBet);
-        state.rouletteSpinTimer = null;
         stopRouletteSpin(false);
-      }, ROULETTE_SPIN_MS);
+      });
     }
 
     const slotSymbols = ['7', 'BAR', 'W', '☆', '鈴', '🍒'];
@@ -733,35 +719,23 @@
 
     function handleSlot(){
       clampBet();
-      const bet = getBetAmount();
-      if (bet <= 0){ setStatusMessage('status.betRequired', 'ベット額を入力してください。', 'warn'); return; }
-      if (state.slotBusy){ setStatusMessage('status.slotBusy', 'リール停止を待っています…', 'warn'); return; }
-      const spendDelta = awardXp(-bet);
-      if (!spendDelta){ renderBalance(); setStatusMessage('status.notEnoughExp', 'EXPが不足しています。', 'warn'); return; }
-      const actualBet = Math.abs(Math.round(spendDelta));
-      applyDelta(spendDelta);
-      state.slotBusy = true;
+      const actualBet = getBetAmount();
+      if (state.paused) return;
+      if (actualBet <= 0){ setStatusMessage('status.betRequired', 'ベット額を入力してください。', 'warn'); return; }
+      if (state.revealOutcome){ setStatusMessage('status.slotBusy', 'リール停止を待っています…', 'warn'); return; }
       slotPanel.classList.add('running');
       setStatusMessage('status.slotSpinning', 'リール回転中…', 'info');
       const spinInterval = setInterval(() => {
         reelEls.forEach((el, idx) => { el.textContent = randomSymbol(); });
       }, 120);
       state.slotSpinInterval = spinInterval;
-      const stopAfter = 1200;
       const finalSymbols = [randomSymbol(), randomSymbol(), randomSymbol()];
-      state.slotStopTimer = setTimeout(() => {
+      const result = evaluateSlot(finalSymbols);
+      const net = settle(actualBet, Math.round(actualBet * result.multiplier));
+      revealAfter(1200, () => {
         stopSlotTimers();
         for (let i=0;i<reelEls.length;i++) reelEls[i].textContent = finalSymbols[i];
-        const result = evaluateSlot(finalSymbols);
         const resultLabelFn = () => text(result.labelKey, result.labelFallback, result.params);
-        const payout = result.multiplier > 0 ? Math.round(actualBet * result.multiplier) : 0;
-        let gainDelta = 0;
-        if (payout > 0){
-          const gained = awardXp(payout);
-          gainDelta = Number(gained)||0;
-          applyDelta(gainDelta);
-        }
-        const net = spendDelta + gainDelta;
         const tone = net > 0 ? 'win' : (net < 0 ? 'loss' : 'info');
         const symbolString = finalSymbols.join(' | ');
         const netText = formatNetValue(net);
@@ -778,7 +752,7 @@
         });
         renderBalance();
         setBetValue(actualBet);
-      }, stopAfter);
+      });
     }
 
     function updateDiceHint(){
@@ -797,14 +771,10 @@
 
     function handleDice(){
       clampBet();
-      const bet = getBetAmount();
-      if (bet <= 0){ setStatusMessage('status.betRequired', 'ベット額を入力してください。', 'warn'); return; }
-      if (state.diceRolling){ setStatusMessage('status.diceBusy', '結果表示をお待ちください…', 'warn'); return; }
-      const spendDelta = awardXp(-bet);
-      if (!spendDelta){ renderBalance(); setStatusMessage('status.notEnoughExp', 'EXPが不足しています。', 'warn'); return; }
-      const actualBet = Math.abs(Math.round(spendDelta));
-      applyDelta(spendDelta);
-      state.diceRolling = true;
+      const actualBet = getBetAmount();
+      if (state.paused) return;
+      if (actualBet <= 0){ setStatusMessage('status.betRequired', 'ベット額を入力してください。', 'warn'); return; }
+      if (state.revealOutcome){ setStatusMessage('status.diceBusy', '結果表示をお待ちください…', 'warn'); return; }
       diceResultEl.textContent = text('dice.rollingLabel', 'ロール中…');
       diceEls.forEach(el => el.classList.add('roll'));
       setStatusMessage('status.diceRolling', 'ダイスを振っています…', 'info');
@@ -812,23 +782,15 @@
         diceEls.forEach(el => { el.textContent = faceFromNumber(rollDie()); });
       }, 100);
       const final = [rollDie(), rollDie(), rollDie()];
-      state.diceStopTimer = setTimeout(() => {
+      const total = final.reduce((sum, v) => sum + v, 0);
+      const uniqueCount = new Set(final).size;
+      const isTriple = uniqueCount === 1;
+      const mode = diceModes[diceModeSelect?.value] || diceModes.high;
+      const hit = mode.check({ total, uniqueCount, isTriple, values: final });
+      const net = settle(actualBet, hit ? Math.round(actualBet * mode.multiplier) : 0);
+      revealAfter(1200, () => {
         stopDiceTimers();
         final.forEach((value, idx) => { diceEls[idx].textContent = faceFromNumber(value); });
-        const total = final.reduce((sum, v) => sum + v, 0);
-        const uniqueCount = new Set(final).size;
-        const isTriple = uniqueCount === 1;
-        const modeKey = diceModeSelect ? diceModeSelect.value : 'high';
-        const mode = diceModes[modeKey] || diceModes.high;
-        const hit = mode && mode.check ? mode.check({ total, uniqueCount, isTriple, values: final }) : false;
-        const payout = hit ? Math.round(actualBet * mode.multiplier) : 0;
-        let gainDelta = 0;
-        if (payout > 0){
-          const gained = awardXp(payout);
-          gainDelta = Number(gained)||0;
-          applyDelta(gainDelta);
-        }
-        const net = spendDelta + gainDelta;
         const tone = net > 0 ? 'win' : (net < 0 ? 'loss' : 'info');
         const faces = final.map(faceFromNumber).join(' ');
         diceResultEl.textContent = text('dice.resultLine', () => `出目 ${faces} (合計 ${total})`, {
@@ -860,7 +822,7 @@
         });
         renderBalance();
         setBetValue(actualBet);
-      }, 1200);
+      });
     }
 
     const summaryCard = document.createElement('div');
@@ -1234,9 +1196,10 @@
     bind(diceButton, 'click', () => handleDice());
 
     function start(){
-      state.netExp = 0;
-      state.biggestWin = 0;
-      state.history = [];
+      state.paused = false;
+      layout.inert = false;
+      if (state.started) return;
+      state.started = true;
       stopRouletteSpin(true);
       renderBalance();
       updateSessionHud();
@@ -1249,6 +1212,9 @@
     }
 
     function stop(){
+      state.paused = true;
+      layout.inert = true;
+      if (state.revealOutcome) reveal();
       stopSlotTimers();
       stopDiceTimers();
       stopRouletteSpin(false);
@@ -1256,6 +1222,7 @@
 
     function destroy(){
       stop();
+      clearTimeout(state.historyHighlightTimer);
       disposers.splice(0).forEach(fn => { try { fn(); } catch {} });
       try { layout.remove(); } catch {}
     }

@@ -116,7 +116,7 @@
     element.style.setProperty('color', color, 'important');
   }
 
-  function create(root, awardXp){
+  function create(root, awardXp, opts){
     if (!root) throw new Error('MiniExp Paint requires a container');
 
     const initialAppName = translate('miniPaint.appName', null, DEFAULT_APP_NAME);
@@ -442,11 +442,17 @@
       if (canvasPersistTimer) return;
       canvasPersistTimer = setTimeout(() => {
         canvasPersistTimer = null;
-        try {
-          state.canvasData = canvas.toDataURL('image/png');
-          persistStateSoon();
-        } catch {}
+        if (capturePersistentCanvas()) persistStateSoon();
       }, 900);
+    }
+
+    function capturePersistentCanvas(){
+      try {
+        state.canvasData = canvas.toDataURL('image/png');
+        return true;
+      } catch {
+        return false;
+      }
     }
 
     function captureSnapshot(){
@@ -993,7 +999,9 @@
     function floodFillAt(x, y, color){
       const imageData = ctx.getImageData(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
       const data = imageData.data;
-      const targetIndex = (Math.floor(y) * CANVAS_WIDTH + Math.floor(x)) * 4;
+      const col = clamp(Math.floor(x), 0, CANVAS_WIDTH - 1);
+      const row = clamp(Math.floor(y), 0, CANVAS_HEIGHT - 1);
+      const targetIndex = (row * CANVAS_WIDTH + col) * 4;
       const targetColor = {
         r: data[targetIndex],
         g: data[targetIndex + 1],
@@ -1002,19 +1010,24 @@
       };
       const fillColor = parseColor(color);
       if (colorsMatch(data, targetIndex, fillColor)) return false;
-      const stack = [[Math.floor(x), Math.floor(y)]];
+      const stack = new Int32Array(CANVAS_WIDTH * CANVAS_HEIGHT);
+      let size = 0;
       const width = CANVAS_WIDTH;
       const height = CANVAS_HEIGHT;
-      while (stack.length) {
-        const [cx, cy] = stack.pop();
-        if (cx < 0 || cy < 0 || cx >= width || cy >= height) continue;
-        const idx = (cy * width + cx) * 4;
-        if (!colorsMatch(data, idx, targetColor)) continue;
-        setPixel(data, idx, fillColor);
-        stack.push([cx + 1, cy]);
-        stack.push([cx - 1, cy]);
-        stack.push([cx, cy + 1]);
-        stack.push([cx, cy - 1]);
+      function visit(pixel){
+        const offset = pixel * 4;
+        if (!colorsMatch(data, offset, targetColor)) return;
+        setPixel(data, offset, fillColor);
+        stack[size++] = pixel;
+      }
+      visit(targetIndex / 4);
+      while (size){
+        const pixel = stack[--size];
+        const col = pixel % width;
+        if (col + 1 < width) visit(pixel + 1);
+        if (col > 0) visit(pixel - 1);
+        if (pixel + width < width * height) visit(pixel + width);
+        if (pixel >= width) visit(pixel - width);
       }
       ctx.putImageData(imageData, 0, 0);
       actionDirty = true;
@@ -1135,6 +1148,7 @@
     }
 
     function quit(){
+      if (typeof opts?.requestQuit === 'function') return opts.requestQuit();
       if (currentRuntimeRef) {
         try { currentRuntimeRef.stop(); } catch {}
         try { currentRuntimeRef.destroy(); } catch {}
@@ -1157,7 +1171,11 @@
     function destroy(){
       stop();
       if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
-      if (canvasPersistTimer) { clearTimeout(canvasPersistTimer); canvasPersistTimer = null; }
+      if (canvasPersistTimer) {
+        clearTimeout(canvasPersistTimer);
+        canvasPersistTimer = null;
+        capturePersistentCanvas();
+      }
       hiddenFileInput.removeEventListener('change', handleFileSelected);
       if (localeUnsubscribe) {
         try { localeUnsubscribe(); } catch (error) { console.warn('[MiniPaint] Failed to unsubscribe locale listener:', error); }

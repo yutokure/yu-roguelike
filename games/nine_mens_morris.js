@@ -21,8 +21,7 @@
     [0,1,2],[2,3,4],[4,5,6],[6,7,0],
     [8,9,10],[10,11,12],[12,13,14],[14,15,8],
     [16,17,18],[18,19,20],[20,21,22],[22,23,16],
-    [0,8,16],[1,9,17],[2,10,18],[3,11,19],
-    [4,12,20],[5,13,21],[6,14,22],[7,15,23]
+    [1,9,17],[3,11,19],[5,13,21],[7,15,23]
   ];
 
   const LINE_MAP = (() => {
@@ -687,10 +686,6 @@
           return true;
         }
       }
-      if (oppPieces === 0){
-        if (color === PLAYER) concludePlayerWin(); else concludePlayerLose();
-        return true;
-      }
       return false;
     }
 
@@ -888,8 +883,8 @@
       canvas.addEventListener('click', handleClick);
       canvas.addEventListener('mousemove', handleMouseMove);
       canvas.addEventListener('mouseleave', handleMouseLeave);
-      updateInfo();
-      draw();
+      if (turn === AI && !ended) startAiTurn();
+      else { updateInfo(); draw(); }
     }
 
     function stop(){

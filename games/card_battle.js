@@ -874,6 +874,7 @@
       logs: [],
       turnPlayer: null,
       turnCount: 0,
+      turnEnding: false,
       firstPlayer: null,
       winner: null,
       ui: { selectedCardId: null },
@@ -921,6 +922,12 @@
       }, delay);
       activeTimeouts.add(task);
       return task.id;
+    }
+
+    function discardTasks(){
+      activeTimeouts.forEach(task => clearTimeout(task.id));
+      activeTimeouts.clear();
+      pausedTasks.length = 0;
     }
 
     // Helper functions inside create
@@ -1110,7 +1117,7 @@
       effect.textContent = card.def.effectText || '';
       const actionsBox = document.createElement('div');
       actionsBox.className = 'cb-card-actions';
-      const canAct = state.turnPlayer === 'player' && !state.winner && state.players.player && !state.players.player.actionUsed;
+      const canAct = state.turnPlayer === 'player' && !state.turnEnding && !state.winner && state.players.player && !state.players.player.actionUsed;
       if (card.def.kind === 'Monster'){
         const summonAtk = document.createElement('button');
         summonAtk.textContent = '攻撃表示で召喚';
@@ -1163,9 +1170,9 @@
 
     function renderActions(){
       const player = state.players ? state.players.player : null;
-      const canBattle = state.turnPlayer === 'player' && !state.winner && player && player.field.monster && !player.attackedThisTurn;
+      const canBattle = state.turnPlayer === 'player' && !state.turnEnding && !state.winner && player && player.field.monster && !player.attackedThisTurn;
       elements.battleBtn.disabled = !canBattle;
-      const canEnd = state.turnPlayer === 'player' && !state.winner;
+      const canEnd = state.turnPlayer === 'player' && !state.turnEnding && !state.winner;
       elements.endTurnBtn.disabled = !canEnd;
     }
 
@@ -1314,7 +1321,7 @@
 
     function handleSummon(side, instanceId, mode){
       if (state.paused || state.destroyed) return;
-      if (state.winner || state.turnPlayer !== side) return;
+      if (state.winner || state.turnEnding || state.turnPlayer !== side) return;
       const player = state.players[side];
       if (!player || player.actionUsed) return;
       const card = removeFromHand(side, instanceId);
@@ -1340,7 +1347,7 @@
 
     function handleSpell(side, instanceId){
       if (state.paused || state.destroyed) return;
-      if (state.winner || state.turnPlayer !== side) return;
+      if (state.winner || state.turnEnding || state.turnPlayer !== side) return;
       const player = state.players[side];
       if (!player || player.actionUsed) return;
       const card = removeFromHand(side, instanceId);
@@ -1544,7 +1551,9 @@
 
     function endTurn(side){
       if (state.paused || state.destroyed) return;
-      if (state.turnPlayer !== side || state.winner) return;
+      if (state.turnPlayer !== side || state.turnEnding || state.winner) return;
+      state.turnEnding = true;
+      renderAll();
       pushLog(`${state.players[side].name}のターン終了。`);
       const next = side === 'player' ? 'ai' : 'player';
       scheduleTask(() => beginTurn(next), 450);
@@ -1553,6 +1562,7 @@
     function beginTurn(side, opts = {}){
       if (state.paused || state.destroyed) return;
       if (state.winner) return;
+      state.turnEnding = false;
       state.turnPlayer = side;
       state.turnCount += 1;
       const player = state.players[side];
@@ -1633,9 +1643,11 @@
 
     function startNewDuel(ruleId){
       if (state.destroyed) return;
+      discardTasks();
       const rule = RULE_MAP[ruleId] || RULES[0];
       state.rule = rule;
       state.turnCount = 0;
+      state.turnEnding = false;
       state.winner = null;
       state.logs = [];
       state.turnPlayer = null;
@@ -1658,19 +1670,7 @@
       scheduleTask(() => beginTurn(first, { initial: true }), 500);
     }
 
-    function chooseRule(ruleId){
-      if (!RULE_MAP[ruleId]) return;
-      ruleSelect.value = ruleId;
-      state.rule = RULE_MAP[ruleId];
-      renderPanels();
-    }
-
-    // Event bindings
-    const onRuleChange = () => {
-      if (state.paused || state.destroyed) return;
-      chooseRule(ruleSelect.value);
-    };
-
+    // Rule selection applies when a new duel starts.
     const onNewDuelClick = () => {
       if (state.paused || state.destroyed) return;
       startNewDuel(ruleSelect.value);
@@ -1678,7 +1678,7 @@
 
     const onBattleClick = () => {
       if (state.paused || state.destroyed) return;
-      if (state.turnPlayer !== 'player' || state.winner) return;
+      if (state.turnPlayer !== 'player' || state.turnEnding || state.winner) return;
       resolveBattle('player');
     };
 
@@ -1687,8 +1687,6 @@
       endTurn('player');
     };
 
-    ruleSelect.addEventListener('change', onRuleChange);
-
     newDuelBtn.addEventListener('click', onNewDuelClick);
 
     battleBtn.addEventListener('click', onBattleClick);
@@ -1696,7 +1694,6 @@
     endTurnBtn.addEventListener('click', onEndTurnClick);
 
     // initialize
-    chooseRule(RULES[0].id);
     startNewDuel(RULES[0].id);
 
     function start(){
@@ -1736,7 +1733,6 @@
       if (state.destroyed) return;
       stop({ discardPending: true });
       state.destroyed = true;
-      ruleSelect.removeEventListener('change', onRuleChange);
       newDuelBtn.removeEventListener('click', onNewDuelClick);
       battleBtn.removeEventListener('click', onBattleClick);
       endTurnBtn.removeEventListener('click', onEndTurnClick);

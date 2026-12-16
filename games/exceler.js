@@ -2923,17 +2923,14 @@
       }
       function resolveTarget(target, fallbackIndex){
         if (!target){
-          return `worksheets/sheet${fallbackIndex + 1}.xml`;
+          return `xl/worksheets/sheet${fallbackIndex + 1}.xml`;
         }
         let normalized = target.replace(/\\/g, '/');
         normalized = normalized.replace(/^\.\//, '');
         while (normalized.startsWith('../')){
           normalized = normalized.slice(3);
         }
-        if (normalized.startsWith('/')){
-          normalized = normalized.slice(1);
-        }
-        return normalized;
+        return normalized.startsWith('/') ? normalized.slice(1) : `xl/${normalized}`;
       }
       function extractTabColor(doc){
         const pr = doc.getElementsByTagName('sheetPr')[0];
@@ -2958,7 +2955,7 @@
       if (sheetDefs.length){
         sheetDefs.forEach(def => {
           const target = resolveTarget(relTargets[def.relId], def.index);
-          sheetEntries.push({ name: def.name, path: `xl/${target}` });
+          sheetEntries.push({ name: def.name, path: target });
         });
       } else {
         Object.keys(files)
@@ -3189,6 +3186,10 @@
       if (sharedXml){
         files['xl/sharedStrings.xml'] = sharedXml;
       }
+      // ZIP entries are byte arrays; passing strings makes fflate treat them as directories.
+      for (const path of Object.keys(files)){
+        files[path] = fflate.strToU8(files[path]);
+      }
       return fflate.zipSync(files);
     }
 
@@ -3303,6 +3304,7 @@
     function start(){
       if (state.running) return;
       state.running = true;
+      if (elements.wrapper) return;
       buildLayout();
       restorePersistent();
       applySelection(currentSheet().selection);

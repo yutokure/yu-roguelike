@@ -318,7 +318,6 @@
     }
 
     function resetChain(){
-      const shouldRestart = gameOver || animationId == null;
       spawnBag = Array.from({ length: cfg.spawnCount }, () => Math.floor(Math.random() * cfg.colors));
       chain = [];
       spawnIndex = 0;
@@ -332,8 +331,6 @@
       slowTimer = 0;
       gameOver = false;
       victory = false;
-      running = true;
-      lastTime = null;
       shotQueue.length = 0;
       loadedColor = 0;
       disableHostRestart();
@@ -347,7 +344,6 @@
       }
       loadNextShot();
       render();
-      if (shouldRestart) start();
     }
 
     resetChain();
@@ -509,13 +505,17 @@
     }
 
     function onKeyDown(e){
+      if (hostPaused) return;
+      if (e.defaultPrevented) return;
       if (e.code === 'Space') {
         e.preventDefault();
         shoot();
       } else if (e.code === 'KeyR') {
         e.preventDefault();
+        if (!running && !gameOver) return;
         resetChain();
-      } else if (e.code === 'KeyQ') {
+        start();
+      } else if (e.code === 'KeyQ' && running && !gameOver) {
         e.preventDefault();
         if (shotQueue.length === 0) refillShotQueue();
         if (shotQueue.length === 0) return;
@@ -880,7 +880,8 @@
     }
 
     function loop(timestamp){
-      if (!running && !gameOver) return;
+      animationId = null;
+      if (!running || gameOver) return;
       if (lastTime == null) lastTime = timestamp;
       const dt = Math.min(0.05, (timestamp - lastTime) / 1000);
       lastTime = timestamp;
@@ -891,12 +892,19 @@
       }
     }
 
+    let hostPaused = false;
+
     function start(){
-      if (animationId) cancelAnimationFrame(animationId);
+      hostPaused = false;
+      if (gameOver || animationId != null) return;
+      running = true;
+      lastTime = null;
+      disableHostRestart();
       animationId = requestAnimationFrame(loop);
     }
 
     function stop(){
+      hostPaused = true;
       running = false;
       if (animationId) {
         cancelAnimationFrame(animationId);

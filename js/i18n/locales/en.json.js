@@ -1717,7 +1717,7 @@
           },
           "falling_shooter": {
             "name": "Falling Block Shooter",
-            "description": "Blast descending blocks—the bigger they are, the more EXP you earn."
+            "description": "Shoot descending blocks and earn 1 EXP per block destroyed."
           },
           "bubble_shooter": {
             "name": "Bubble Shooter",

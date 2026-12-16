@@ -577,8 +577,10 @@
     let totalDelivered = { re: 0, im: 0 };
     let totalDissipated = { re: 0, im: 0 };
 
-    elements.forEach(el => {
-      if (!el || !el.nodeA || !el.nodeB) return;
+    // Branch currents use the passive sign convention: positive from A to B
+    // for a measured voltage of Va - Vb. Source stamps inject in reverse.
+    let maximumBranchCurrent = 0;
+    conductiveElements.forEach(el => {
       const va = nodeVoltages[el.nodeA] ?? { re: 0, im: 0 };
       const vb = nodeVoltages[el.nodeB] ?? { re: 0, im: 0 };
       const voltage = complexSub(va, vb);
@@ -589,7 +591,7 @@
         const rating = el.type === 'ac_source'
           ? polarToComplex(Number(el.amplitude ?? 0), clampPhase(el.phase ?? 0, 0))
           : toComplex(clampVoltage(el.voltage ?? 0, 0));
-        current = complexDiv(complexSub(rating, voltage), resistance);
+        current = complexDiv(complexSub(voltage, rating), resistance);
         power = complexMul(voltage, complexConj(current));
         accumulateBranch(el.nodeA, el.nodeB, current);
       } else if (el.type === 'resistor' || el.type === 'wire' || el.type === 'ammeter'){
@@ -619,27 +621,35 @@
       } else if (el.type === 'current_source'){
         const currentAmp = clampCurrent(el.current ?? 0.01, 0.01);
         const phase = clampPhase(el.phase ?? 0, 0);
-        current = isAC ? polarToComplex(currentAmp, phase) : { re: currentAmp, im: 0 };
+        current = isAC ? polarToComplex(-currentAmp, phase) : { re: -currentAmp, im: 0 };
         power = complexMul(voltage, complexConj(current));
         accumulateBranch(el.nodeA, el.nodeB, current);
-      } else if (el.type === 'voltmeter' || el.type === 'wattmeter'){
-        const { key, sign } = canonicalPair(el.nodeA, el.nodeB);
-        const stored = branchCurrents[key] || { re: 0, im: 0 };
-        current = complexMul(stored, { re: sign, im: 0 });
-        power = complexMul(voltage, complexConj(current));
       }
+      maximumBranchCurrent = Math.max(maximumBranchCurrent, complexAbs(current));
       elementStats[el.id] = {
         voltage,
         current,
         power
       };
 
-      const realPower = power.re || 0;
-      if (realPower > 0){
+      const isSource = ['power', 'ac_source', 'current_source'].includes(el.type);
+      if (isSource && power.re <= 1e-12){
+        totalDelivered = complexSub(totalDelivered, power);
+      } else {
         totalDissipated = complexAdd(totalDissipated, power);
-      } else if (realPower < 0){
-        totalDelivered = complexAdd(totalDelivered, { re: -power.re, im: -power.im });
       }
+    });
+
+    elements.forEach(el => {
+      if (!el || !el.nodeA || !el.nodeB || elementStats[el.id]) return;
+      const voltage = complexSub(nodeVoltages[el.nodeA] ?? 0, nodeVoltages[el.nodeB] ?? 0);
+      const { key, sign } = canonicalPair(el.nodeA, el.nodeB);
+      // The virtual wattmeter reads the net existing current across these terminals;
+      // it is not itself part of the solved circuit or the power balance.
+      const current = el.type === 'wattmeter'
+        ? complexMul(branchCurrents[key] ?? 0, sign)
+        : { re: 0, im: 0 };
+      elementStats[el.id] = { voltage, current, power: complexMul(voltage, complexConj(current)) };
     });
 
     nodeIds.forEach(id => {
@@ -663,6 +673,7 @@
       nodeVoltages,
       elementStats,
       branchCurrents,
+      maximumBranchCurrent,
       totals: { delivered: totalDelivered, dissipated: totalDissipated },
       warnings,
       diagnostics,
@@ -787,7 +798,7 @@
 
     function award(code, value, detail){
       if (typeof awardXp === 'function'){
-        awardXp(code, value, detail);
+        awardXp(value, { reason: code, ...detail });
       }
       state.sessionXp += value;
     }
@@ -1491,7 +1502,7 @@
         summaryBox.appendChild(msg);
         return;
       }
-      const { totals, nodeVoltages, branchCurrents } = solution;
+      const { totals, nodeVoltages, maximumBranchCurrent = 0 } = solution;
       const deliveredLine = document.createElement('div');
       const deliveredText = formatPowerQuantity(totals.delivered, state.analysisMode, 2);
       deliveredLine.textContent = text('summary.powerDelivered', () => `供給電力: ${deliveredText}`, { value: deliveredText });
@@ -1533,14 +1544,9 @@
         summaryBox.appendChild(maxLine);
       }
 
-      if (branchCurrents){
-        let peakCurrent = 0;
-        Object.values(branchCurrents).forEach(val => {
-          const mag = complexAbs(val);
-          if (mag > peakCurrent) peakCurrent = mag;
-        });
+      {
         const currentLine = document.createElement('div');
-        const currentValue = formatNumber(peakCurrent, 3);
+        const currentValue = formatNumber(maximumBranchCurrent, 3);
         const unit = state.analysisMode === 'ac' ? 'Arms' : 'A';
         currentLine.textContent = text('summary.maxBranchCurrent', () => `最大枝電流: ${currentValue} ${unit}`, {
           value: currentValue,

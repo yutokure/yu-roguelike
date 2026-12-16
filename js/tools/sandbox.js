@@ -2116,6 +2116,7 @@
     }
 
     function importSerializedState(serialized) {
+        const maxLevel = Bridge?.maxLevel || MAX_LEVEL_FALLBACK;
         const payload = normalizeSerializedState(serialized);
         if (!state) {
             pendingSerializedState = payload;

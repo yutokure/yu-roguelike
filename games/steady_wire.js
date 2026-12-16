@@ -237,6 +237,7 @@
     let player = { x: 0, y: 0, r: 10 };
     let controlMode = null;
     let running = false;
+    let hostPaused = false;
     let ended = false;
     let mouseActive = false;
     let keys = { up: false, down: false, left: false, right: false };
@@ -244,7 +245,8 @@
     let lastTs = 0;
     let checkpointsAwarded = 0;
     let progressValue = 0;
-    let runStartTime = 0;
+    let elapsedTime = 0;
+    let previousPointer = null;
     let lastStatus = null;
     let lastOverlayConfig = null;
 
@@ -438,6 +440,7 @@
         }
       }
 
+      elapsedTime += dt;
       const inside = isInsidePath(player.x, player.y);
       if (!inside){
         fail({ key: 'status.leftCourse', fallback: 'コースから外れてしまった…' });
@@ -446,9 +449,7 @@
 
       const distToGoal = Math.hypot(player.x - finishPoint.x, player.y - finishPoint.y);
       if (distToGoal <= finishRadius * 0.8){
-        const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-        const elapsed = runStartTime ? (now - runStartTime) / 1000 : null;
-        win(elapsed);
+        win(elapsedTime);
         return;
       }
 
@@ -510,19 +511,19 @@
       lastTs = ts;
       update(dt);
       draw();
-      raf = requestAnimationFrame(loop);
+      if (running) raf = requestAnimationFrame(loop);
     }
 
     function startRun(){
       running = true;
       ended = false;
       lastTs = 0;
-      runStartTime = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
       raf = requestAnimationFrame(loop);
       draw();
     }
 
     function externalStart(){
+      hostPaused = false;
       if (running || ended) return;
       if (!path.length) return;
       if (!controlMode) return;
@@ -530,10 +531,13 @@
     }
 
     function startGame(mode){
+      if (hostPaused) return;
       controlMode = mode;
-      stop();
+      stopRun();
       ended = false;
       resetPath();
+      elapsedTime = 0;
+      previousPointer = null;
       hideOverlay();
       if (mode === 'mouse'){
         mouseActive = false;
@@ -568,11 +572,12 @@
     }
 
     function onPointerDown(e){
-      if (controlMode !== 'mouse' || ended) return;
+      if (!running || controlMode !== 'mouse' || ended) return;
       const pos = getCanvasPos(e);
       const dist = Math.hypot(pos.x - startPoint.x, pos.y - startPoint.y);
       if (!mouseActive && dist <= diffCfg.corridor / 2.1){
         mouseActive = true;
+        previousPointer = pos;
         player.x = pos.x;
         player.y = pos.y;
         if (canvas.setPointerCapture){
@@ -584,8 +589,19 @@
     }
 
     function onPointerMove(e){
-      if (controlMode !== 'mouse' || !mouseActive || ended) return;
+      if (!running || controlMode !== 'mouse' || !mouseActive || ended) return;
       const pos = getCanvasPos(e);
+      const from = previousPointer || player;
+      const distance = Math.hypot(pos.x - from.x, pos.y - from.y);
+      const samples = Math.max(1, Math.ceil(distance / (diffCfg.corridor / 8)));
+      for (let i = 1; i <= samples; i++){
+        const t = i / samples;
+        if (!isInsidePath(from.x + (pos.x - from.x) * t, from.y + (pos.y - from.y) * t)){
+          fail({ key: 'status.leftCourse', fallback: 'コースから外れてしまった…' });
+          return;
+        }
+      }
+      previousPointer = pos;
       player.x = pos.x;
       player.y = pos.y;
       draw();
@@ -600,7 +616,7 @@
 
     function onPointerLeave(e){
       if (controlMode !== 'mouse') return;
-      if (!ended && mouseActive){
+      if (running && !ended && mouseActive){
         fail({ key: 'status.pointerLeft', fallback: 'コースから出てしまった…' });
       }
       if (e && canvas.releasePointerCapture){
@@ -615,7 +631,7 @@
     canvas.addEventListener('pointercancel', onPointerLeave);
 
     function onKeyDown(e){
-      if (controlMode !== 'keyboard' || ended) return;
+      if (!running || controlMode !== 'keyboard' || ended) return;
       const k = e.key;
       if (k === 'ArrowUp' || k === 'w' || k === 'W') { keys.up = true; e.preventDefault(); }
       if (k === 'ArrowDown' || k === 's' || k === 'S') { keys.down = true; e.preventDefault(); }
@@ -669,9 +685,15 @@
       showRetry: false
     });
 
-    function stop(){
+    function stopRun(){
       running = false;
+      keys = { up: false, down: false, left: false, right: false };
       cancelAnimationFrame(raf);
+    }
+
+    function stop(){
+      hostPaused = true;
+      stopRun();
     }
 
     function destroy(){

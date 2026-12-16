@@ -576,6 +576,7 @@
       running:false,
       pausedByHost:false,
       wasRunningBeforeHostStop:false,
+      hostPaused:false,
       gravity:{ x:0, y:600 },
       airDrag:0.08,
       bodies:[],
@@ -720,7 +721,7 @@
 
     function setRunning(flag){
       state.running = !!flag;
-      if (state.running) state.wasRunningBeforeHostStop = true;
+
     }
 
     function gainXp(amount, meta){
@@ -1649,6 +1650,7 @@
     };
 
     const handleKeyDown = (evt) => {
+      if (state.hostPaused) return;
       if (evt.key === 'Delete' || evt.key === 'Backspace') removeSelected();
     };
 
@@ -5400,13 +5402,21 @@
     }
 
     function start(){
+      if (state.hostPaused){
+        state.running = state.wasRunningBeforeHostStop;
+        state.hostPaused = false;
+        container.inert = false;
+      }
       ensureLoop();
-      if (state.wasRunningBeforeHostStop) setRunning(true);
     }
 
     function stop(){
+      if (state.hostPaused) return;
+      state.hostPaused = true;
+      container.inert = true;
       state.wasRunningBeforeHostStop = state.running;
       state.running = false;
+      stopLoop();
     }
 
     function destroy(){

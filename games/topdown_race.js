@@ -276,13 +276,12 @@
       lap: 0,
       lapTime: 0,
       bestLap: Infinity,
-      justCrossed: false,
       turboGauge: 0,
       turboActive: false,
       turboTimer: 0,
       finished: false,
       finishTime: null,
-      lastProgress: 0
+      progress: 0
     };
 
     const trackRadius = (innerR + outerR) / 2;
@@ -294,13 +293,12 @@
     for (let i = 0; i < cfg.aiCount; i++){
       aiCars.push({
         laneOffset: (i - (cfg.aiCount-1)/2) * 10,
-        progress: (0.8 - i * 0.05 + TAU) % 1,
+        progress: 0.8 - i * 0.05,
         targetSpeed: randRange(cfg.aiSpeedRange[0], cfg.aiSpeedRange[1]),
         speed: randRange(cfg.aiSpeedRange[0], cfg.aiSpeedRange[1]),
         lap: 0,
         lapTime: 0,
         finishTime: null,
-        justCrossed: false,
         color: aiColors[i % aiColors.length],
         name: 'Rival ' + (i + 1)
       });
@@ -313,6 +311,7 @@
     let state = 'idle';
     let countdown = 3;
     let countdownTimer = 0;
+    let goTimer = 0;
     let totalTime = 0;
     let xpEarned = { lap: 0, best: 0, boost: 0, finish: 0 };
     let finishOrder = [];
@@ -344,19 +343,17 @@
       }
     }
 
-    function boostForProgress(progress, entity){
+    function boostForProgress(progress){
+      const now = performance.now();
       for (const zone of boostZones){
-        const now = performance.now();
-        if (progress >= zone.start && progress <= zone.end){
-          if (!zone.cooldown || now - zone.cooldown >= boostCooldownMs){
-            zone.cooldown = now;
-            if (entity === player){
-              player.turboGauge = clamp(player.turboGauge + 0.5, 0, 1);
-              awardXp(boostXp, { type: 'boost', zone: zone.id, difficulty });
-              xpEarned.boost += boostXp;
-            }
-          }
+        const inside = progress >= zone.start && progress <= zone.end;
+        if (inside && !zone.inside && (!zone.cooldown || now - zone.cooldown >= boostCooldownMs)){
+          zone.cooldown = now;
+          player.turboGauge = clamp(player.turboGauge + 0.5, 0, 1);
+          awardXp(boostXp, { type: 'boost', zone: zone.id, difficulty });
+          xpEarned.boost += boostXp;
         }
+        zone.inside = inside;
       }
     }
 
@@ -422,7 +419,7 @@
       }
 
       const progress = normAngle(Math.atan2(player.y - cy, player.x - cx));
-      boostForProgress(progress, player);
+      boostForProgress(progress);
       handleLapProgress(player, progress, dt, true);
     }
 
@@ -433,11 +430,7 @@
         if (Math.random() < 0.02){
           car.targetSpeed = clamp(car.targetSpeed + randRange(-0.01, 0.01), cfg.aiSpeedRange[0], cfg.aiSpeedRange[1] * 1.05);
         }
-        car.progress += car.speed * dt;
-        if (car.progress >= 1){
-          car.progress -= 1;
-        }
-        const progress = (car.progress + 1) % 1;
+        const progress = (car.progress + car.speed * dt) % 1;
         handleLapProgress(car, progress, dt, false);
       }
     }
@@ -445,13 +438,14 @@
     function handleLapProgress(entity, progress, dt, isPlayer){
       if (!entity.lapTime) entity.lapTime = 0;
       entity.lapTime += dt;
-      if (entity.progress === undefined) entity.progress = progress;
       const prev = entity.progress;
       entity.progress = progress;
-
-      const crossing = prev > 0.8 && progress < 0.2;
-      if (crossing && !entity.justCrossed){
-        entity.justCrossed = true;
+      // Signed angular travel subtracts reversals near the line and on the rest of the course.
+      const delta = (progress - prev + 1.5) % 1 - 0.5;
+      entity.lapTravel += delta;
+      const crossing = delta > 0 && progress < prev;
+      if (crossing && entity.lapTravel >= 1 - 1e-8){
+        entity.lapTravel -= 1;
         entity.lap += 1;
         if (isPlayer){
           if (entity.lap > 0){
@@ -475,8 +469,6 @@
         }
         entity.lapTime = 0;
         if (isPlayer) entity.turboGauge = clamp(entity.turboGauge + 0.35, 0, 1);
-      } else if (progress >= 0.2){
-        entity.justCrossed = false;
       }
     }
 
@@ -531,9 +523,9 @@
 
     function getStandings(){
       const list = [];
-      list.push({ id: 'player', name: youLabel, lap: player.lap, progress: player.progress || 0, time: player.finishTime });
+      list.push({ id: 'player', name: youLabel, lap: player.lap, progress: player.lapTravel || 0, time: player.finishTime });
       for (const car of aiCars){
-        list.push({ id: car.name, name: car.name, lap: car.lap, progress: car.progress || 0, time: car.finishTime });
+        list.push({ id: car.name, name: car.name, lap: car.lap, progress: car.lapTravel || 0, time: car.finishTime });
       }
       list.sort((a, b) => {
         const aFinished = a.time != null;
@@ -559,7 +551,7 @@
       speedMeter.fill.style.width = `${speedPct.toFixed(1)}%`;
       turboMeter.value.textContent = `${turboPct}%`;
       turboMeter.fill.style.width = `${turboPct}%`;
-      const lapProgress = player.finished ? 1 : (player.progress || 0);
+      const lapProgress = player.finished ? 1 : player.lapTravel;
       const lapPct = clamp(lapProgress, 0, 1) * 100;
       lapMeter.value.textContent = `${Math.round(lapPct)}%`;
       lapMeter.fill.style.width = `${lapPct.toFixed(1)}%`;
@@ -648,7 +640,7 @@
       if (!entry) return 0;
       const avgSpeed = (cfg.aiSpeedRange[0] + cfg.aiSpeedRange[1]) / 2;
       const estimatedLapTime = avgSpeed > 0 ? (1 / avgSpeed) : 0;
-      const playerProgress = player.finishTime ? cfg.laps : (player.lap + (player.progress || 0));
+      const playerProgress = player.finishTime ? cfg.laps : (player.lap + (player.lapTravel || 0));
       const rivalProgress = entry.time != null ? cfg.laps : (entry.lap + (entry.progress || 0));
       const gapLaps = rivalProgress - playerProgress;
       return gapLaps * estimatedLapTime;
@@ -874,6 +866,15 @@
     }
 
     function onKeyDown(e){
+      if (hostPaused) return;
+      if (e.defaultPrevented) return;
+      if ((e.key === 'r' || e.key === 'R') && state === 'finished'){
+        e.preventDefault();
+        reset();
+        start();
+        return;
+      }
+      if (!running) return;
       keys[e.key] = true;
       keys[e.code] = true;
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.code === 'Space'){
@@ -885,11 +886,6 @@
           player.turboTimer = cfg.turboDuration;
           player.turboGauge = clamp(player.turboGauge - 0.2, 0, 1);
         }
-      }
-      if ((e.key === 'r' || e.key === 'R') && state === 'finished'){
-        e.preventDefault();
-        reset();
-        start();
       }
     }
 
@@ -906,18 +902,19 @@
       player.lap = 0;
       player.lapTime = 0;
       player.bestLap = Infinity;
-      player.justCrossed = false;
+      player.lapTravel = 0;
       player.turboGauge = 0;
       player.turboActive = false;
       player.turboTimer = 0;
       player.finished = false;
       player.finishTime = null;
       player.progress = 0;
-      player.lastProgress = 0;
+      keys = Object.create(null);
       xpEarned = { lap: 0, best: 0, boost: 0, finish: 0 };
       totalTime = 0;
       countdown = 3;
       countdownTimer = 0;
+      goTimer = 0;
       state = 'countdown';
       running = false;
       overlay.style.fontSize = '56px';
@@ -927,15 +924,16 @@
       finishOrder = [];
       for (const zone of boostZones){
         zone.cooldown = 0;
+        zone.inside = false;
       }
       for (let i = 0; i < aiCars.length; i++){
         const car = aiCars[i];
-        car.progress = (0.8 - i * 0.05 + TAU) % 1;
+        car.progress = 0.8 - i * 0.05;
         car.speed = randRange(cfg.aiSpeedRange[0], cfg.aiSpeedRange[1]);
         car.targetSpeed = randRange(cfg.aiSpeedRange[0], cfg.aiSpeedRange[1]);
         car.lap = 0;
         car.lapTime = 0;
-        car.justCrossed = false;
+        car.lapTravel = car.progress - 1;
         car.finishTime = null;
       }
     }
@@ -948,8 +946,7 @@
         if (countdown <= 0){
           overlay.textContent = translateUi('selection.miniexp.games.topdown_race.overlay.go', 'GO!');
           state = 'running';
-          running = true;
-          setTimeout(() => overlay.style.display = 'none', 420);
+          goTimer = 0.42;
         } else {
           overlay.textContent = countdown;
         }
@@ -957,38 +954,48 @@
     }
 
     function loop(ts){
-      raf = requestAnimationFrame(loop);
+      raf = 0;
+      if (!running) return;
       const now = ts * 0.001;
       const dt = Math.min(0.05, lastTs ? now - lastTs : 0);
       lastTs = now;
       if (state === 'countdown'){
         startCountdown(dt);
       }
-      if (running){
+      if (state === 'running'){
+        if (goTimer > 0){
+          goTimer -= dt;
+          if (goTimer <= 0) overlay.style.display = 'none';
+        }
         totalTime += dt;
-        updatePlayer(dt);
         updateAi(dt);
+        updatePlayer(dt);
       }
       updateHud();
       draw();
+      if (running) raf = requestAnimationFrame(loop);
     }
 
+    let hostPaused = false;
+
     function start(){
-      if (state === 'idle' || state === 'finished'){
-        reset();
-      }
-      if (!raf){
-        raf = requestAnimationFrame(loop);
-      }
+      hostPaused = false;
+      if (running || state === 'finished') return;
+      running = true;
+      lastTs = 0;
+      raf = requestAnimationFrame(loop);
     }
 
     function stop(){
+      hostPaused = true;
       running = false;
+      keys = Object.create(null);
+      cancelAnimationFrame(raf);
+      raf = 0;
     }
 
     function destroy(){
-      cancelAnimationFrame(raf);
-      raf = 0;
+      stop();
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('keyup', onKeyUp);
       container.remove();

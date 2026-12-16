@@ -843,10 +843,12 @@
           setImmediateText(resultEl, 'tests.running', '実行中…');
           try {
             const res = await def.run();
+            if (destroyed) return;
             testResults[def.id] = { ok: true, message: res, at: Date.now() };
             resultEl.textContent = `✅ ${res}`;
             safeAwardXp(2, 'tester:test');
           } catch (err) {
+            if (destroyed) return;
             testResults[def.id] = { ok: false, message: err.message, at: Date.now() };
             resultEl.textContent = `❌ ${err.message}`;
           } finally {
@@ -868,9 +870,11 @@
           setImmediateText(resultEl, 'tests.running', '実行中…');
           try {
             const res = await def.run();
+            if (destroyed) return;
             testResults[def.id] = { ok: true, message: res, at: Date.now() };
             resultEl.textContent = `✅ ${res}`;
           } catch (err) {
+            if (destroyed) return;
             testResults[def.id] = { ok: false, message: err.message, at: Date.now() };
             resultEl.textContent = `❌ ${err.message}`;
           }
@@ -969,6 +973,11 @@
         runBtn.disabled = true;
         appendLog(t('benchmark.log.start', '計測を開始します…'));
         await waitFrames(2);
+        if (destroyed || paused) {
+          benchmarkRunning = false;
+          runBtn.disabled = false;
+          return;
+        }
         const result = runBenchmark();
         benchmarkRunning = false;
         runBtn.disabled = false;
@@ -2150,8 +2159,8 @@
     }
 
     return {
-      pause() { paused = true; },
-      resume() { paused = false; },
+      start() { paused = false; },
+      stop() { paused = true; },
       restart() { resetAll(); },
       destroy() {
         destroyed = true;

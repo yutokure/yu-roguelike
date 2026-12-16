@@ -159,6 +159,7 @@
         const obsBox = { x: obs.x - obs.w/2, y: groundY - obs.h, w: obs.w, h: obs.h };
         if (intersects(dinoHitbox, obsBox)){
           fail();
+          return;
         }
         if (obs.x < -obs.w){
           obstacles.splice(i,1);
@@ -275,12 +276,14 @@
       lastTs = now;
       update(dt);
       draw();
-      raf = requestAnimationFrame(loop);
+      if (running) raf = requestAnimationFrame(loop);
     }
 
+    let hostPaused = false;
+
     function start(){
-      if (running) return;
-      if (ended) reset(false);
+      hostPaused = false;
+      if (running || ended) return;
       running = true;
       if (dino.state === 'idle') dino.state = 'run';
       lastTs = 0;
@@ -288,7 +291,9 @@
     }
 
     function stop(){
+      hostPaused = true;
       if (!running) return;
+      duck(false);
       running = false;
       cancelAnimationFrame(raf);
     }
@@ -316,9 +321,7 @@
         start();
         return;
       }
-      if (!running){
-        start();
-      }
+      if (!running) return;
       if (dino.y >= groundY - 1){
         dino.vy = -cfg.jump;
         dino.state = 'jump';
@@ -331,6 +334,8 @@
     }
 
     function onKeyDown(e){
+      if (hostPaused) return;
+      if (e.defaultPrevented || (!running && !ended)) return;
       const key = e.key;
       if (key === ' ' || key === 'ArrowUp' || key === 'w' || key === 'W'){
         e.preventDefault();
@@ -353,6 +358,8 @@
     }
 
     function onPointerDown(e){
+      if (hostPaused) return;
+      if (!running && !ended) return;
       e.preventDefault();
       jump();
     }

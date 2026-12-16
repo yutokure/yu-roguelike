@@ -43,6 +43,7 @@
     let running=false, ended=false, raf=0, last=0, acc=0, bulletAcc=0;
     let shotCd = 0; // ms
     let fireHeld = false;
+    let destroyed = 0;
     const ship = { x: (COLS/2)|0, y: ROWS-2 };
     const bullets = []; // {x,y}
     const blocks = [];  // {x,y,w,hp,maxHp}
@@ -57,7 +58,9 @@
     }
 
     function fireBullet(){
-      bullets.push({ x: ship.x, y: ship.y-1 });
+      const bullet = { x: ship.x, y: ship.y - 1 };
+      if (damageBlockAt(bullet)) cleanupBlocks();
+      else bullets.push(bullet);
       shotCd = shotCooldownMs;
     }
 
@@ -71,6 +74,7 @@
             const popY = b.y;
             b.y = ROWS+999;
             const g = Math.max(1, Math.round(1 + (b.maxHp-1)*0.6));
+            destroyed++;
             awardXp(g, { type:'destroy' });
             if (window.showTransientPopupAt) window.showTransientPopupAt((popX+Math.floor(b.w/2))*CELL+CELL/2, popY*CELL+CELL/2, `+${g}`);
           }
@@ -171,16 +175,18 @@
           bulletAcc -= bulletStepMs;
           stepBullets();
         }
-        while(acc >= cfg.tickMs){
+        while(running && acc >= cfg.tickMs){
           acc -= cfg.tickMs;
           tick();
         }
         draw();
-        raf=requestAnimationFrame(loop);
+        if(running) raf=requestAnimationFrame(loop);
       }
     }
-    function start(){ if(running) return; running=true; ended=false; last=0; acc=0; bulletAcc=0; raf=requestAnimationFrame(loop); }
-    function stop(){ if(!running) return; running=false; cancelAnimationFrame(raf); }
+    let hostPaused = false;
+
+    function start(){ hostPaused=false; if(running || ended) return; running=true; last=0; raf=requestAnimationFrame(loop); }
+    function stop(){ hostPaused=true; running=false; fireHeld=false; cancelAnimationFrame(raf); }
     function destroy(){
       try{
         stop();
@@ -192,10 +198,16 @@
         try { detachLocale && detachLocale(); } catch {}
       }
     }
-    function getScore(){ return 0; }
+    function getScore(){ return destroyed; }
 
     function onKeyDown(e){
+      if (hostPaused) return;
+      if(e.defaultPrevented || (!running && !ended)) return;
       const k=e.key;
+      if(ended){
+        if(k==='r'||k==='R'){ e.preventDefault(); reset(); start(); }
+        return;
+      }
       if(k==='ArrowLeft'||k==='a'||k==='A'){
         e.preventDefault();
         ship.x=Math.max(0, ship.x-1);
@@ -206,16 +218,12 @@
         e.preventDefault();
         fireHeld = allowAutoFire;
         if(shotCd<=0 && !ended) fireBullet();
-      } else if((k==='r'||k==='R')&&ended){
-        e.preventDefault();
-        reset();
-        start();
       }
     }
 
     function onKeyUp(e){ const k=e.key; if(k===' '||k==='Spacebar'||k==='Space') fireHeld=false; }
 
-    function reset(){ bullets.length=0; blocks.length=0; ship.x=(COLS/2)|0; ship.y=ROWS-2; shotCd=0; ended=false; running=false; last=0; acc=0; bulletAcc=0; fireHeld=false; draw(); }
+    function reset(){ bullets.length=0; blocks.length=0; destroyed=0; ship.x=(COLS/2)|0; ship.y=ROWS-2; shotCd=0; ended=false; running=false; last=0; acc=0; bulletAcc=0; fireHeld=false; draw(); }
 
     document.addEventListener('keydown', onKeyDown, { passive:false });
     document.addEventListener('keyup', onKeyUp);

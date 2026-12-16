@@ -1272,8 +1272,8 @@
     }
 
     function onKeyDown(e){
-      if (!active) return;
-      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
+      if (!active || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target?.isContentEditable || e.target?.closest?.('input, textarea, select')) return;
       const key = e.key;
       if (/^[0-9]$/.test(key)) {
         if (isProgrammerMode() && !isDigitAllowedInBase(key, programmerBase)) {
@@ -1288,6 +1288,7 @@
         const upper = key.toUpperCase();
         if (/^[A-Z]$/.test(upper) && isDigitAllowedInBase(upper, programmerBase)) {
           e.preventDefault();
+          e.stopPropagation();
           inputDigit(upper);
           return;
         }
@@ -1332,13 +1333,13 @@
     function start(){
       if (active) return;
       active = true;
-      window.addEventListener('keydown', onKeyDown, { passive: false });
+      window.addEventListener('keydown', onKeyDown, { capture: true, passive: false });
       updateDisplay();
     }
     function stop(){
       if (!active) return;
       active = false;
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     }
     function destroy(){
       stop();

@@ -216,6 +216,9 @@
     const xpMultiplier = difficulty === 'HARD' ? 1.25 : difficulty === 'EASY' ? 0.8 : 1;
 
     const data = loadPersistentState() || createDefaultData();
+    let destroyed = false;
+    let closeNoteEditor = null;
+    const importing = new Set();
     const runtime = {
       sessionXp: 0,
       reviewed: 0,
@@ -570,9 +573,12 @@
       const file = hiddenImport.files && hiddenImport.files[0];
       if (!file) return;
       const reader = new FileReader();
+      importing.add(reader);
+      reader.onloadend = () => importing.delete(reader);
       reader.onload = () => {
-        const text = typeof reader.result === 'string' ? reader.result : '';
-        const parsed = safeParse(text);
+        if (destroyed) return;
+        const json = typeof reader.result === 'string' ? reader.result : '';
+        const parsed = safeParse(json);
         if (!parsed) {
           alert(text('.import.error.invalidJson', 'JSON を読み取れませんでした。'));
           return;
@@ -599,7 +605,9 @@
         beginNextCard();
         award('import', 10);
       };
-      reader.onerror = () => alert(text('.import.error.read', 'ファイルの読み込みに失敗しました。'));
+      reader.onerror = () => {
+        if (!destroyed) alert(text('.import.error.read', 'ファイルの読み込みに失敗しました。'));
+      };
       reader.readAsText(file, 'utf-8');
     }
 
@@ -892,7 +900,8 @@
     }
 
     function openNoteEditor(card){
-      if (!card) return;
+      if (!card || destroyed) return;
+      closeNoteEditor?.();
       const overlay = document.createElement('div');
       overlay.className = 'memo-note-overlay';
       const dialog = document.createElement('div');
@@ -920,9 +929,11 @@
       document.body.appendChild(overlay);
 
       const close = () => {
-        document.body.removeChild(overlay);
+        overlay.remove();
         window.removeEventListener('keydown', handleKey);
+        if (closeNoteEditor === close) closeNoteEditor = null;
       };
+      closeNoteEditor = close;
 
       const handleKey = (ev) => {
         if (ev.key === 'Escape') close();
@@ -931,12 +942,14 @@
 
       cancelBtn.addEventListener('click', close);
       saveBtn.addEventListener('click', () => {
+        if (destroyed || closeNoteEditor !== close) return;
         card.note = textarea.value;
         card.updatedAt = new Date().toISOString();
         persist();
         award('note', 1);
         close();
       });
+      textarea.focus();
     }
 
     function createHudCard(meta){
@@ -1020,7 +1033,7 @@
     }
 
     function award(type, base){
-      if (!awardXp || !base) return 0;
+      if (destroyed || !awardXp || !base) return 0;
       const amount = Math.max(0, Math.round(base * xpMultiplier));
       if (!amount) return 0;
       try {
@@ -1051,6 +1064,7 @@
     }
 
     function persist(){
+      if (destroyed) return;
       data.lastSession = data.lastSession || { reviewed:0, correct:0, xp:0, timeSpentMs:0 };
       data.lastSession.reviewed = runtime.reviewed;
       data.lastSession.correct = runtime.correct;
@@ -1066,7 +1080,7 @@
     }
 
     function start(){
-      if (runtime.timer) return;
+      if (destroyed || runtime.timer) return;
       runtime.timer = setInterval(tick, 1000);
     }
 
@@ -1077,9 +1091,14 @@
     }
 
     function destroy(){
+      if (destroyed) return;
       stop();
+      closeNoteEditor?.();
       runtime.frameListeners.forEach(l => l.target.removeEventListener(l.type, l.handler));
       persist();
+      destroyed = true;
+      for (const reader of importing) reader.abort();
+      importing.clear();
       if (typeof detachLocale === 'function') {
         try { detachLocale(); } catch {}
         detachLocale = null;

@@ -826,7 +826,7 @@
           },
           "pong": {
             "name": "ピンポン",
-            "description": "マッチ勝利で EASY+1 / NORMAL+5 / HARD+25"
+            "description": "マッチ勝利で EASY+20 / NORMAL+100 / HARD+400"
           },
           "same": {
             "name": "セイムゲーム",
@@ -1719,7 +1719,7 @@
           },
           "falling_shooter": {
             "name": "落下ブロック・シューター",
-            "description": "破壊で1〜数EXP（大きいほど高EXP）"
+            "description": "落下ブロックを撃ち、1個破壊するごとに1EXP"
           },
           "bubble_shooter": {
             "name": "バブルシューター",

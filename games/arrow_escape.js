@@ -263,15 +263,13 @@
     }
 
     function updateTimeDisplay(){
-      const now = running ? performance.now() : startedAt;
-      const elapsed = running ? (elapsedMs + (now - startedAt)) : elapsedMs;
+      const elapsed = elapsedMs + (timerId !== null ? performance.now() - startedAt : 0);
       timeInfo.value.textContent = formatTime(elapsed);
     }
 
     function startTimer(){
       if (timerId) clearInterval(timerId);
       startedAt = performance.now();
-      elapsedMs = 0;
       timerId = setInterval(() => {
         updateTimeDisplay();
       }, 100);
@@ -279,12 +277,10 @@
     }
 
     function stopTimer(){
-      if (timerId){
+      if (timerId !== null){
+        elapsedMs += performance.now() - startedAt;
         clearInterval(timerId);
         timerId = null;
-      }
-      if (running){
-        elapsedMs += performance.now() - startedAt;
       }
       updateTimeDisplay();
     }
@@ -596,7 +592,8 @@
     }
 
     function start(){
-      if (running) return;
+      wrapper.inert = false;
+      if (running || (puzzle && remaining === 0)) return;
       running = true;
       disableHostRestart();
       if (!puzzle){
@@ -618,6 +615,7 @@
     }
 
     function stop(){
+      wrapper.inert = true;
       if (!running) return;
       running = false;
       stopTimer();

@@ -61,6 +61,8 @@
 
     const shortcuts = opts?.shortcuts;
     let keyListenerAttached = false;
+    let started = false;
+    let pausedAt = null;
     const container = document.createElement('div');
     container.className = 'sfn-container';
     container.style.display = 'flex';
@@ -679,6 +681,7 @@
     function initBoard(){
       readConfigFromInputs();
       stopAutoPlay();
+      state.autoCycleIndex = 0;
       state.board = Array.from({ length: state.height }, () => Array(state.width).fill(null));
       resetStats();
       state.running = true;
@@ -696,9 +699,7 @@
 
     function spawnInitialTiles(){
       const initialTiles = Math.min(3, Math.max(1, state.spawnMode === 'count' ? state.spawnCount : Math.max(1, Math.round(state.width * state.height * 0.05))));
-      for (let i = 0; i < initialTiles; i++){
-        spawnTile();
-      }
+      spawnFromEmpty(getEmptyCells(), initialTiles);
     }
 
     function createTile(level = 0, progress = 0){
@@ -775,24 +776,22 @@
       return maxLevel;
     }
 
-    function spawnTile(){
-      const empties = getEmptyCells();
-      if (!empties.length) return null;
-      const { x, y } = empties[(Math.random() * empties.length) | 0];
-      let level = 0;
-      if (state.dynamicSpawnEnabled){
-        const highest = getHighestTileLevel();
-        if (highest >= 0){
-          const offset = state.dynamicOffset;
-          level = Math.max(0, highest + offset);
-        }
+    function spawnFromEmpty(empties, count){
+      let highest = state.dynamicSpawnEnabled ? getHighestTileLevel() : -1;
+      const spawned = [];
+      for (let i = 0; i < count && empties.length; i++){
+        const index = (Math.random() * empties.length) | 0;
+        const cell = empties[index];
+        empties[index] = empties[empties.length - 1];
+        empties.pop();
+        const level = highest < 0 ? 0 : Math.max(0, highest + state.dynamicOffset);
+        if (state.dynamicSpawnEnabled) highest = Math.max(highest, level);
+        const tile = createTile(level);
+        state.board[cell.y][cell.x] = tile;
+        state.stats.highestValue = Math.max(state.stats.highestValue, getTileValue(tile));
+        spawned.push(cell);
       }
-      state.board[y][x] = createTile(level, 0);
-      const value = getTileValue(state.board[y][x]);
-      if (value > state.stats.highestValue){
-        state.stats.highestValue = value;
-      }
-      return { x, y };
+      return spawned;
     }
 
     function spawnTilesAfterMove(){
@@ -805,13 +804,7 @@
         const ratio = Math.max(0, Math.min(1, state.spawnRatio));
         toSpawn = Math.max(1, Math.min(empties.length, Math.round(empties.length * ratio)));
       }
-      const spawned = [];
-      for (let i = 0; i < toSpawn; i++){
-        const cell = spawnTile();
-        if (!cell) break;
-        spawned.push(cell);
-      }
-      return spawned;
+      return spawnFromEmpty(empties, toSpawn);
     }
 
     function slideLine(cells){
@@ -1212,6 +1205,7 @@
         keyListenerAttached = true;
       }
       stopAutoPlay();
+      state.autoCycleIndex = 0;
       state.running = true;
       if (state.autoEnabled){
         startAutoPlay();
@@ -1221,7 +1215,6 @@
     function startAutoPlay(){
       stopAutoPlay();
       if (!state.autoEnabled) return;
-      state.autoCycleIndex = 0;
       const interval = Math.max(0.1, state.autoInterval) * 1000;
       state.autoTimer = setInterval(() => {
         if (!state.running) return;
@@ -1274,27 +1267,51 @@
     }
 
     startButton.addEventListener('click', () => {
+      if (!state.running) return;
       initBoard();
       updateStatsUI();
     });
     resetButton.addEventListener('click', () => {
+      if (!state.running) return;
       clearBoard();
     });
     shuffleButton.addEventListener('click', () => {
+      if (!state.running) return;
       shuffleBoard();
       drawBoard();
     });
     exportButton.addEventListener('click', exportToTextarea);
-    importButton.addEventListener('click', importFromTextarea);
+    importButton.addEventListener('click', () => { if (state.running) importFromTextarea(); });
 
     function start(){
-      initBoard();
-      updateStatsUI();
-      drawBoard();
+      if (state.running) return;
+      container.inert = false;
+      if (!started){
+        started = true;
+        initBoard();
+        return;
+      }
+      state.running = true;
+      shortcuts?.disableKey('r');
+      document.addEventListener('keydown', onKeyDown, { passive: false });
+      keyListenerAttached = true;
+      if (animationState.running){
+        animationState.startTime += getTimestamp() - pausedAt;
+        animationFrameId = requestFrame(stepAnimationFrame);
+      }
+      pausedAt = null;
+      if (state.autoEnabled) startAutoPlay();
     }
 
     function stop(){
+      if (!state.running) return;
       state.running = false;
+      container.inert = true;
+      pausedAt = getTimestamp();
+      if (animationFrameId != null){
+        cancelFrame(animationFrameId);
+        animationFrameId = null;
+      }
       stopAutoPlay();
       shortcuts?.enableKey('r');
       if (keyListenerAttached){

@@ -1994,12 +1994,18 @@
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      points.forEach((pt, idx) => {
+      let newSegment = true;
+      for (const pt of points) {
+        if (!pt) {
+          newSegment = true;
+          continue;
+        }
         const px = (pt.x - xMin) / (xMax - xMin) * width;
         const py = height - ((pt.y - yMin) / (yMax - yMin) * height);
-        if (idx === 0) ctx.moveTo(px, py);
+        if (newSegment) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
-      });
+        newSegment = false;
+      }
       ctx.stroke();
     }
 
@@ -4250,6 +4256,7 @@
       }
       const baseScope = cloneScope(scope);
       const points = [];
+      let validPoints = 0;
       const total = 320;
       let ymin = Infinity;
       let ymax = -Infinity;
@@ -4263,7 +4270,11 @@
         try {
           const yVal = compiled.evaluate(localScope);
           const y = toNumber(yVal);
-          if (!Number.isFinite(y)) continue;
+          if (!Number.isFinite(y)) {
+            points.push(null);
+            continue;
+          }
+          validPoints++;
           if (y < ymin) ymin = y;
           if (y > ymax) ymax = y;
           points.push({ x, y });
@@ -4271,10 +4282,10 @@
           if (err && err.code === 'UNIT') rejectedUnits += 1;
           else if (err && (err.code === 'MATRIX' || err.code === 'ARRAY')) rejectedComposite += 1;
           else if (err && err.code === 'COMPLEX') rejectedComplex += 1;
-          continue;
+          points.push(null);
         }
       }
-      if (!points.length) {
+      if (!validPoints) {
         const reasons = [];
         if (rejectedUnits) reasons.push(graphText('reasons.units', '単位付き: {count}', { count: rejectedUnits }));
         if (rejectedComposite) reasons.push(graphText('reasons.composite', 'ベクトル/行列: {count}', { count: rejectedComposite }));
@@ -4291,7 +4302,7 @@
         ymin -= 1;
       }
       drawGraph(points, [xmin, xmax], [ymin, ymax]);
-      graphMessage.textContent = graphText('summary', '描画ポイント: {count} / {total}', { count: points.length, total: total + 1 });
+      graphMessage.textContent = graphText('summary', '描画ポイント: {count} / {total}', { count: validPoints, total: total + 1 });
       graphMessage.dataset.graphState = 'custom';
       const extras = [];
       if (rejectedUnits) extras.push(graphText('reasons.units', '単位付き: {count}', { count: rejectedUnits }));

@@ -138,6 +138,7 @@
     touchPad.appendChild(rightPad);
 
     const state = {
+      hostPaused: false,
       running: false,
       ended: false,
       raf: 0,
@@ -200,6 +201,8 @@
       player.coyote = 0;
       player.invuln = 0;
       player.lastPlatform = null;
+      state.jumpBuffer = 0;
+      keys.jumpPressed = false;
       spawnInitialPlatforms();
       draw();
     }
@@ -272,7 +275,8 @@
     }
 
     function start(){
-      if (state.running) return;
+      state.hostPaused = false;
+      if (state.running || state.ended) return;
       state.running = true;
       state.pause = false;
       state.lastTs = performance.now();
@@ -280,7 +284,14 @@
     }
 
     function stop(){
+      state.hostPaused = true;
+      stopRun();
+    }
+
+    function stopRun(){
       state.running = false;
+      state.pause = false;
+      keys.left = keys.right = keys.jump = keys.jumpPressed = false;
       cancelAnimationFrame(state.raf);
     }
 
@@ -291,7 +302,7 @@
       state.lastTs = ts;
       update(dt);
       draw();
-      state.raf = requestAnimationFrame(loop);
+      if (state.running) state.raf = requestAnimationFrame(loop);
     }
 
     function update(dt){
@@ -305,6 +316,7 @@
 
       for (let s = 0; s < steps; s++){
         simStep(stepDt);
+        if (state.ended) return;
       }
 
       const targetScroll = Math.min(cfg.scrollMaxSpeed, cfg.scrollBaseSpeed + state.depth * (cfg.scrollAccel || 0));
@@ -477,7 +489,7 @@
     function endGame(reason){
       if (state.ended) return;
       state.ended = true;
-      stop();
+      stopRun();
       if (state.lives > 0){
         awardLifeBonus();
       }
@@ -683,7 +695,10 @@
     }
 
     function onKeyDown(e){
+      if (state.hostPaused) return;
       if (e.repeat) return;
+      if (e.key !== 'Escape' && !state.running) return;
+      if (['ArrowLeft','ArrowRight','ArrowUp',' '].includes(e.key)) e.preventDefault();
       switch (e.key){
         case 'ArrowLeft': case 'a': case 'A': keys.left = true; break;
         case 'ArrowRight': case 'd': case 'D': keys.right = true; break;
@@ -691,8 +706,9 @@
         case 'Escape':
           if (!state.ended){
             if (state.running){
-              stop();
-            } else {
+              stopRun();
+              state.pause = true;
+            } else if (state.pause) {
               start();
             }
           }
@@ -701,6 +717,7 @@
     }
 
     function onKeyUp(e){
+      if (state.hostPaused) return;
       switch (e.key){
         case 'ArrowLeft': case 'a': case 'A': keys.left = false; break;
         case 'ArrowRight': case 'd': case 'D': keys.right = false; break;
@@ -713,12 +730,27 @@
     }
 
     function onPointerDown(e){
+      if (state.hostPaused) return;
       e.preventDefault();
-      keys.jumpPressed = true;
+      if (state.ended){
+        reset();
+        start();
+      } else if (state.running) keys.jumpPressed = true;
     }
 
     function bindPad(btn, key){
-      const down = (e)=>{ e.preventDefault(); e.stopPropagation(); keys[key] = true; if (key === 'jump') keys.jumpPressed = true; };
+      const down = (e)=>{
+        e.preventDefault();
+        e.stopPropagation();
+        if (state.hostPaused) return;
+        if (state.ended && key === 'jump'){
+          reset();
+          start();
+        } else if (state.running) {
+          keys[key] = true;
+          if (key === 'jump') keys.jumpPressed = true;
+        }
+      };
       const up = (e)=>{ e.preventDefault(); e.stopPropagation(); keys[key] = false; };
       btn.addEventListener('pointerdown', down, { passive:false });
       btn.addEventListener('pointerup', up, { passive:false });

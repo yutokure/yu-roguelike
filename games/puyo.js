@@ -110,12 +110,7 @@
       refillQueue();
       fallTimer = 0;
       lockTimer = 0;
-      if (collides(current.x, current.y, current.dir)){
-        current.y -= 1;
-        if (collides(current.x, current.y, current.dir)){
-          gameOver();
-        }
-      }
+      if (collides(current.x, current.y, current.dir)) gameOver();
     }
 
     function forEachCurrent(cb){
@@ -167,11 +162,18 @@
         current.y += 1;
         dist++;
       }
+      if (isAboveBoard()){ gameOver(); return; }
       if (dist > 0){
         boardPulse = Math.max(boardPulse, 0.22 + Math.min(0.2, dist * 0.02));
         if (awardXp) awardXp(dist * 0.1, { type:'harddrop' });
       }
       lockPiece();
+    }
+
+    function isAboveBoard(){
+      let above = false;
+      forEachCurrent(({ y }) => { if (y < 0) above = true; });
+      return above;
     }
 
     function placeCurrent(){
@@ -182,6 +184,7 @@
     }
 
     function lockPiece(){
+      if (isAboveBoard()){ gameOver(); return; }
       const lockedCells = [];
       forEachCurrent(cell => { if (cell.y >= 0) lockedCells.push(cell); });
       placeCurrent();
@@ -665,9 +668,8 @@
     }
 
     function start(){
-      if (running) return;
+      if (running || ended) return;
       running = true;
-      ended = false;
       disableHostRestart();
       lastTime = 0;
       raf = requestAnimationFrame(loop);
@@ -676,6 +678,7 @@
     function stop(opts = {}){
       if (!running) return;
       running = false;
+      softDropHold = false;
       cancelLoop();
       if (!opts.keepShortcutsDisabled){
         enableHostRestart();
@@ -687,12 +690,13 @@
     }
 
     function keydown(e){
+      if (e.defaultPrevented) return;
       if (ended) {
         if (e.code === 'KeyR'){ e.preventDefault(); reset(); start(); }
         return;
       }
       if (['ArrowLeft','ArrowRight','ArrowDown','ArrowUp','Space','KeyZ','KeyX','KeyR'].includes(e.code)) e.preventDefault();
-      if (!current) return;
+      if (!running || !current) return;
       if (e.code === 'ArrowLeft') move(-1);
       else if (e.code === 'ArrowRight') move(1);
       else if (e.code === 'ArrowDown'){ softDropHold = true; moveDown(true); }
@@ -729,7 +733,7 @@
 
     function getScore(){ return { cleared: totalCleared, maxChain }; }
 
-    return { start, stop, destroy, getScore };
+    return { start, stop, destroy, getScore, getRecordScore: () => totalCleared };
   }
 
   window.registerMiniGame({

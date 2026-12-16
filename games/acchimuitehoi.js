@@ -176,7 +176,7 @@
     }
 
     function applyStatus(){
-      statusLabel.textContent = t(statusState.key, statusState.fallback, statusState.params);
+      statusLabel.textContent = paused ? t('status.paused', '一時停止中') : t(statusState.key, statusState.fallback, statusState.params);
     }
 
     function setStatus(key, fallback, params){
@@ -218,6 +218,8 @@
     let directionTimeoutId = null;
     let directionIntervalId = null;
     let directionDeadline = 0;
+    let paused = false;
+    let remainingDirectionMs = 0;
 
     const buttons = {
       rock: createButton(''),
@@ -356,8 +358,8 @@
     function updateUI(){
       directionCard.style.display = state === 'direction' ? 'grid' : 'none';
       rpsRow.style.opacity = state === 'rps' ? '1' : '0.4';
-      Object.values(buttons).forEach(btn => btn.disabled = state !== 'rps');
-      Object.values(dirButtons).forEach(btn => btn.disabled = state !== 'direction');
+      Object.values(buttons).forEach(btn => btn.disabled = paused || state !== 'rps');
+      Object.values(dirButtons).forEach(btn => btn.disabled = paused || state !== 'direction');
       if (state === 'rps'){
         setStageTitle('ui.stage.rps', 'じゃんけんで攻守を決めよう');
       } else if (attacker === 'player'){
@@ -369,6 +371,7 @@
     }
 
     function handleRps(playerChoice){
+      if (paused || state !== 'rps') return;
       const cpuChoice = randomRps();
       if (playerChoice === cpuChoice){
         setStatus('status.tie', () => `あいこで ${getHandLabel(cpuChoice)}！もう一度`, () => ({ hand: getHandLabel(cpuChoice) }));
@@ -399,7 +402,7 @@
     }
 
     function handleDirectionInput(dir){
-      if (state !== 'direction') return;
+      if (paused || state !== 'direction') return;
       const btn = dir === 'up' ? dirButtons.up : dir === 'down' ? dirButtons.down : dir === 'left' ? dirButtons.left : dirButtons.right;
       flashButton(btn, attacker === 'player' ? 'accent' : 'defense');
       resolveDirection(dir);
@@ -504,15 +507,15 @@
       updateUI();
     }
 
-    function startDirectionCountdown(){
+    function startDirectionCountdown(delay = directionLimit * 1000){
       clearDirectionCountdown();
-      directionDeadline = performance.now() + directionLimit * 1000;
+      directionDeadline = performance.now() + delay;
       updateCountdownLabel();
       directionIntervalId = setInterval(updateCountdownLabel, 80);
       directionTimeoutId = setTimeout(() => {
         directionTimeoutId = null;
         handleDirectionTimeout();
-      }, directionLimit * 1000);
+      }, delay);
     }
 
     function handleDirectionTimeout(){
@@ -551,7 +554,7 @@
         setCountdownIdle();
         return;
       }
-      const remaining = Math.max(0, (directionDeadline - performance.now()) / 1000);
+      const remaining = paused ? remainingDirectionMs / 1000 : Math.max(0, (directionDeadline - performance.now()) / 1000);
       const display = remaining.toFixed(1);
       countdownLabel.textContent = t('countdown.remaining', () => `残り ${display} 秒`, () => ({ seconds: display }));
       if (remaining <= 0.3){
@@ -617,14 +620,19 @@
       return role;
     }
 
-    function start(){}
+    function start(){
+      if (!paused) return;
+      paused = false;
+      if (state === 'direction') startDirectionCountdown(remainingDirectionMs);
+      applyStatus();
+      updateUI();
+    }
     function stop(){
+      if (paused) return;
+      remainingDirectionMs = Math.max(0, directionDeadline - performance.now());
+      paused = true;
       clearDirectionCountdown();
-      if (state === 'direction'){
-        attacker = null;
-        state = 'rps';
-      }
-      setStatus('status.paused', '一時停止中');
+      applyStatus();
       updateUI();
     }
     function destroy(){

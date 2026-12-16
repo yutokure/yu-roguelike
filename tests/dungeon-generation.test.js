@@ -11,12 +11,12 @@ function testHooks() {
         player,
         state: () => ({ map, tileMeta, player, stairs, enemies, chests, domainCrystals, hatenaBlocks,
             bossAlive, type: lastGeneratedGenType, hazards: currentGeneratorHazards }),
-        block(type, seed, { mixed = false, boss = false, level = 1 } = {}) {
+        block(type, seed, { mixed = false, boss = false, level = 1, floor = 1 } = {}) {
             currentMode = 'blockdim';
             blockDimState = { enabled: true, seed, spec: {
                 level, depth: 5, type: mixed ? 'mixed' : type, typePool: [type], bossFloors: boss ? [1] : []
             } };
-            dungeonLevel = 1;
+            dungeonLevel = floor;
             generateLevel();
             return this.state();
         },
@@ -99,6 +99,26 @@ async function run(w) {
     for (const seed of [52, 187, 688, 804]) {
         checkSnake(game.block('snake', seed));
         checkSnake(game.block('snake', seed, { mixed: true, level: 2000 }));
+    }
+
+    // #752: the add-on's actual fixed second floor has disconnected floor areas.
+    w.eval(read('dungeontypes/geometric_structures.js'));
+    for (let seed = 1; seed <= 16; seed++) {
+        const sample = game.block('geo-fixed-labyrinth', seed, { floor: 2, level: 46 });
+        assert.equal(sample.type, 'geo-fixed-labyrinth');
+        const reach = [sample.player];
+        const seen = new Set([`${sample.player.x},${sample.player.y}`]);
+        for (let i = 0; i < reach.length; i++) {
+            const { x, y } = reach[i];
+            for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+                const key = `${x + dx},${y + dy}`;
+                if (sample.map[y+dy]?.[x+dx] === 0 && !seen.has(key)) {
+                    seen.add(key);
+                    reach.push({x:x+dx,y:y+dy});
+                }
+            }
+        }
+        assert.ok(seen.has(`${sample.stairs.x},${sample.stairs.y}`), `unreachable fixed floor 2 at seed ${seed}`);
     }
 
     const errors = [];

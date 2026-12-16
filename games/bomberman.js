@@ -65,8 +65,9 @@
       }
     }
 
+    const spawn = { x: 1.5, y: 1.5 };
     const players = [{
-      x:1, y:1, dir:{x:0,y:0}, speed: (difficulty==='HARD'?3.1:(difficulty==='EASY'?2.4:2.7)),
+      ...spawn, dir:{x:0,y:0}, speed: (difficulty==='HARD'?3.1:(difficulty==='EASY'?2.4:2.7)),
       bombs: (difficulty==='HARD'?1:2), maxRange: (difficulty==='EASY'?3:2), alive:true,
     }];
     const enemies = [];
@@ -76,7 +77,7 @@
     const blasts = [];
 
     let lives = (difficulty==='HARD'?2:3);
-    let running = false, ended=false, raf=0, last=0;
+    let running = false, ended=false, cleared=false, raf=0, last=0;
     let score = 0;
 
     const keyState = new Set();
@@ -94,8 +95,11 @@
 
     function onKeyDown(e){
       if(e.code.startsWith('Arrow') || e.code==='Space') e.preventDefault();
+      if (!running) {
+        if (ended && e.code === 'KeyR' && !e.defaultPrevented) restart();
+        return;
+      }
       keyState.add(e.code);
-      if((e.code==='KeyR' || e.key==='r' || e.key==='R') && !running){ restart(); }
       if(e.code==='Space' || e.key===' '){ placeBomb(players[0]); }
     }
     function onKeyUp(e){ keyState.delete(e.code); }
@@ -104,10 +108,10 @@
       if(!p.alive) return;
       const active = bombs.filter(b=>b.owner===p).length;
       if(active >= p.bombs) return;
-      const bx = Math.round(p.x);
-      const by = Math.round(p.y);
+      const bx = Math.floor(p.x);
+      const by = Math.floor(p.y);
       if(isBlockedForBomb(bx,by)) return;
-      bombs.push({ x:bx, y:by, timer:2.3, owner:p, passThrough:0.25, range:p.maxRange });
+      bombs.push({ x:bx, y:by, timer:2.3, owner:p, ownerInside: true, range:p.maxRange });
     }
 
     function spawnEnemies(level){
@@ -119,7 +123,7 @@
         const x = 1 + (rand()*(W-2))|0;
         const y = 1 + (rand()*(H-2))|0;
         if(isBlocked(x,y) || softBlocks.has(key(x,y)) || distance(x,y,players[0].x,players[0].y)<3) continue;
-        enemies.push({ x:x+0.5, y:y+0.5, dir:randomDir(), speed:speed*(0.8+rand()*0.4), alive:true });
+        enemies.push({ x:x+0.5, y:y+0.5, startX:x+0.5, startY:y+0.5, dir:randomDir(), speed:speed*(0.8+rand()*0.4), alive:true });
         placed++;
       }
     }
@@ -136,7 +140,8 @@
     }
     function key(x,y){ return `${x},${y}`; }
     function isSafe(x,y){
-      if((x===1&&y===1)||(x===1&&y===2)||(x===2&&y===1)) return true;
+      // The two extra cells leave a corner outside the initial blast even on HARD.
+      if((x===1&&y===1)||(x===1&&y===2)||(x===2&&y===1)||(x===3&&(y===1||y===2))) return true;
       if((x===W-2&&y===H-2)||(x===W-2&&y===H-3)||(x===W-3&&y===H-2)) return true;
       return false;
     }
@@ -163,13 +168,11 @@
 
       bombs.forEach(b=>{
         b.timer -= dt;
-        b.passThrough -= dt;
+        if (b.ownerInside && !overlapsTile(b.owner.x, b.owner.y, b.x, b.y)) b.ownerInside = false;
       });
       for(let i=bombs.length-1;i>=0;i--){
-        if(bombs[i].timer<=0){
-          triggerExplosion(bombs[i]);
-          bombs.splice(i,1);
-        }
+        const bomb = bombs[i];
+        if (bomb?.timer <= 0) triggerExplosion(bomb);
       }
 
       for(let i=blasts.length-1;i>=0;i--){
@@ -203,78 +206,79 @@
 
     function clamp(v,min,max){ return Math.max(min, Math.min(max,v)); }
 
+    const collisionHalf = 0.35;
+
+    function overlapsTile(x, y, tx, ty){
+      return x + collisionHalf >= tx && x - collisionHalf < tx + 1 &&
+        y + collisionHalf >= ty && y - collisionHalf < ty + 1;
+    }
+
     function collides(x, y, entity){
-      const half = 0.35;
+      const half = collisionHalf;
       const left = Math.floor(x-half), right=Math.floor(x+half);
       const top = Math.floor(y-half), bottom=Math.floor(y+half);
       for(let yy=top; yy<=bottom; yy++){
         for(let xx=left; xx<=right; xx++){
           if(isWall(xx,yy)) return true;
           if(softBlocks.has(key(xx,yy))) return true;
-          if(bombs.some(b=>b.x===xx && b.y===yy && !(entity===b.owner && b.passThrough>0))) return true;
+          if(bombs.some(b=>b.x===xx && b.y===yy && !(entity===b.owner && b.ownerInside))) return true;
         }
       }
       return false;
     }
 
     function triggerExplosion(bomb){
-      const dirs = [{x:0,y:0},{x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}];
-      dirs.forEach(dir=>{
-        for(let r=0;r<=bomb.range;r++){
-          const tx = bomb.x + dir.x * r;
-          const ty = bomb.y + dir.y * r;
-          if(isWall(tx,ty)) break;
-          blasts.push({ x:tx, y:ty, timer:0.35 });
-          const k = key(tx,ty);
-          if(softBlocks.has(k)){
-            softBlocks.delete(k);
-            awardXp(3, { type:'block' });
-            score += 3;
-            break;
-          }
-          // chain reaction
-          for(let i=bombs.length-1;i>=0;i--){
-            const other=bombs[i];
-            if(other!==bomb && other.x===tx && other.y===ty){
-              triggerExplosion(other);
-              bombs.splice(i,1);
+      const queue = [bomb];
+      bombs.splice(bombs.indexOf(bomb), 1);
+      const dirs = [{x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}];
+      function addBlast(x, y){
+        blasts.push({ x, y, timer:0.35 });
+        const next = bombs.findIndex(b => b.x === x && b.y === y);
+        if (next >= 0) queue.push(bombs.splice(next, 1)[0]);
+      }
+      for (const next of queue){
+        addBlast(next.x, next.y);
+        for (const dir of dirs){
+          for (let r=1; r<=next.range; r++){
+            const x = next.x + dir.x * r;
+            const y = next.y + dir.y * r;
+            if (isWall(x,y)) break;
+            addBlast(x,y);
+            if (softBlocks.delete(key(x,y))){
+              awardXp(3, { type:'block' });
+              score += 3;
+              break;
             }
           }
         }
-      });
+      }
     }
 
     function handleInteractions(){
       const player = players[0];
-      if(player.alive){
-        if(isHitByBlast(player.x, player.y)){
-          player.alive=false; loseLife();
-        }
-        enemies.forEach(enemy=>{
-          if(enemy.alive && Math.abs(enemy.x-player.x)<0.6 && Math.abs(enemy.y-player.y)<0.6){
-            player.alive=false; loseLife();
-          }
-        });
-      }
-
-      enemies.forEach(enemy=>{
-        if(!enemy.alive) return;
-        if(isHitByBlast(enemy.x, enemy.y)){
+      const hit = player.alive && (isHitByBlast(player.x, player.y) ||
+        enemies.some(enemy => enemy.alive && Math.abs(enemy.x-player.x)<0.6 && Math.abs(enemy.y-player.y)<0.6));
+      for (const enemy of enemies){
+        if (enemy.alive && isHitByBlast(enemy.x, enemy.y)){
           enemy.alive=false;
           awardXp(12, { type:'enemy' });
           score += 12;
         }
-      });
-
-      if(enemies.every(e=>!e.alive) && !ended){
+      }
+      if (hit){
+        player.alive=false;
+        loseLife();
+      }
+      if (!ended && enemies.every(e=>!e.alive)){
         awardXp(75, { type:'clear' });
         score += 75;
+        cleared = true;
         finishGame();
       }
     }
 
     function isHitByBlast(x,y){
-      return blasts.some(blast=>Math.abs(blast.x - Math.round(x))<0.51 && Math.abs(blast.y - Math.round(y))<0.51);
+      return blasts.some(blast=>blast.x===Math.floor(x) && blast.y===Math.floor(y));
     }
 
     function loseLife(){
@@ -285,9 +289,9 @@
 
     function resetPositions(){
       const player = players[0];
-      player.x=1; player.y=1; player.alive=true; player.dir={x:0,y:0};
+      Object.assign(player, spawn, { alive:true, dir:{x:0,y:0} });
       bombs.length=0; blasts.length=0;
-      enemies.forEach(e=>{ e.x=Math.floor(e.x)+0.5; e.y=Math.floor(e.y)+0.5; e.dir=randomDir(); e.alive=true; });
+      enemies.forEach(e=>{ e.x=e.startX; e.y=e.startY; e.dir=randomDir(); e.alive=true; });
     }
 
     function draw(){
@@ -371,7 +375,7 @@
         ctx.fillStyle='#f8fafc';
         ctx.textAlign='center';
         ctx.font=`bold ${20*scale}px system-ui, sans-serif`;
-        const endTitle = enemies.every(e=>!e.alive)
+        const endTitle = cleared
           ? text('minigame.bomberman.overlay.cleared', 'ステージクリア!')
           : text('minigame.bomberman.overlay.gameOver', 'ゲームオーバー');
         ctx.fillText(endTitle, canvas.width/2, canvas.height/2 - 10*scale);
@@ -392,8 +396,8 @@
       }
     }
 
-    function start(){ if(running) return; running=true; disableHostRestart(); raf=requestAnimationFrame(loop); }
-    function stop(opts={}){ if(!running) return; running=false; cancelAnimationFrame(raf); if(!opts.keepShortcutsDisabled) enableHostRestart(); }
+    function start(){ if(running || ended) return; running=true; last=0; disableHostRestart(); raf=requestAnimationFrame(loop); }
+    function stop(opts={}){ running=false; cancelAnimationFrame(raf); keyState.clear(); if(!opts.keepShortcutsDisabled) enableHostRestart(); }
     function destroy(){
       try{
         stop();
@@ -410,8 +414,8 @@
 
     function restart(){
       stop({ keepShortcutsDisabled: true });
-      bombs.length=0; blasts.length=0; score=0; ended=false; lives=(difficulty==='HARD'?2:3);
-      players[0].x=1; players[0].y=1; players[0].alive=true;
+      bombs.length=0; blasts.length=0; score=0; ended=false; cleared=false; lives=(difficulty==='HARD'?2:3);
+      Object.assign(players[0], spawn, { alive:true, dir:{x:0,y:0} });
       softBlocks.clear();
       for(let y=1;y<H-1;y++){
         for(let x=1;x<W-1;x++){

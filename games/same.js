@@ -246,7 +246,7 @@
 
     function onMove(e){
       const r=canvas.getBoundingClientRect();
-      const p=toCell(e.clientX-r.left, e.clientY-r.top);
+      const p=toCell((e.clientX-r.left)*W/r.width, (e.clientY-r.top)*H/r.height);
       if(!p){ hoverGroup=null; draw(); return; }
       const [x,y]=p; const g=floodGroup(x,y); hoverGroup = (g.length>=2)? g : null; draw();
       if (hoverGroup && hoverGroup.length>=2) {
@@ -275,12 +275,15 @@
       }
     }
     function onClick(e){
-      if(!hoverGroup){ return; }
-      for(const [x,y] of hoverGroup){ pops.push({ x,y,t:12 }); }
-      const g=hoverGroup;
+      const r=canvas.getBoundingClientRect();
+      const cell=toCell((e.clientX-r.left)*W/r.width, (e.clientY-r.top)*H/r.height);
+      if (!cell) return;
+      const group=floodGroup(...cell);
+      if (group.length < 2) return;
+      for (const [x,y] of group) pops.push({ x,y,t:12 });
       hoverGroup=null;
+      removeGroup(group);
       draw();
-      setTimeout(()=>{ removeGroup(g); draw(); }, 60);
     }
 
     if (!detachLocale && localization && typeof localization.onChange === 'function'){

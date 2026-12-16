@@ -199,6 +199,7 @@
 
     const STATUS_CONFIG = {
       ready: { key: 'status.ready', fallback: '準備完了' },
+      durationRequired: { key: 'status.durationRequired', fallback: 'カウントダウン時間を設定してください。' },
       countdownReady: { key: 'status.countdownReady', fallback: 'カウントダウンの準備完了' },
       stopwatchReady: { key: 'status.stopwatchReady', fallback: 'ストップウォッチの準備完了' },
       countdownRunning: { key: 'status.countdownRunning', fallback: 'カウント中…' },
@@ -614,16 +615,18 @@
       const minutes = clampInt(minutesInput.input.value, 0, MAX_MINUTES);
       const seconds = clampInt(secondsInput.input.value, 0, MAX_SECONDS);
       const ms = computeDurationMs(hours, minutes, seconds);
-      setDuration(ms);
+      setDuration(ms, false);
     }
 
-    function setDuration(ms){
+    function setDuration(ms, syncInputs = true){
       if (state.mode !== 'countdown') return;
       if (state.running) return;
       const next = Number.isFinite(ms) ? Math.max(0, Math.floor(ms)) : 0;
-      state.totalMs = next || DEFAULT_DURATION;
-      state.remainingMs = state.totalMs;
-      updateInputsFromState();
+      state.totalMs = next;
+      state.remainingMs = next;
+      if (syncInputs) updateInputsFromState();
+      setStartButtonState('start');
+      setStatus('countdownReady');
       updateDisplay();
       persist();
     }
@@ -744,7 +747,11 @@
         clampInt(minutesInput.input.value, 0, MAX_MINUTES),
         clampInt(secondsInput.input.value, 0, MAX_SECONDS)
       );
-      state.totalMs = current > 0 ? current : DEFAULT_DURATION;
+      if (current <= 0){
+        setStatus('durationRequired');
+        return;
+      }
+      state.totalMs = current;
       state.remainingMs = state.totalMs;
       state.endTime = Date.now() + state.remainingMs;
       state.running = true;
@@ -826,7 +833,7 @@
     function handleStartClick(){
       if (state.mode === 'countdown'){
         if (!state.running){
-          if (state.remainingMs === state.totalMs) startCountdown();
+          if (state.remainingMs === 0 || state.remainingMs === state.totalMs) startCountdown();
           else resumeCountdown();
         } else {
           pauseCountdown();

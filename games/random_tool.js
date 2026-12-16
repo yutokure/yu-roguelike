@@ -128,8 +128,9 @@
     const includeSpaces = toBoolean(raw.includeSpaces, false);
     const allowAmbiguous = toBoolean(raw.allowAmbiguous, false);
     const customCharacters = sanitizeCustomCharacters(raw.customCharacters || '');
-    const lastResult = typeof raw.lastResult === 'string' ? raw.lastResult.slice(0, MAX_TEXT_LENGTH * 4) : '';
-    const lastType = raw.lastType === 'text' ? 'text' : raw.lastType === 'password' ? 'password' : 'password';
+    const lastType = raw.lastType === 'text' ? 'text' : 'password';
+    const lastResult = lastType === 'text' && typeof raw.lastResult === 'string'
+      ? raw.lastResult.slice(0, MAX_TEXT_LENGTH * 4) : '';
     return {
       length,
       useLowercase,
@@ -144,15 +145,27 @@
     };
   }
 
-  function pickRandomCharacter(characters){
-    const array = Array.from(characters);
-    if (!array.length) return '';
-    return array[Math.floor(Math.random() * array.length)];
+  function randomIndex(length){
+    return Math.floor(Math.random() * length);
   }
 
-  function shuffleArray(array){
+  function secureRandomIndex(length){
+    const sample = new Uint32Array(1);
+    const range = 2 ** 32;
+    const limit = range - range % length;
+    do { globalThis.crypto.getRandomValues(sample); } while (sample[0] >= limit);
+    return sample[0] % length;
+  }
+
+  function pickRandomCharacter(characters, index = randomIndex){
+    const array = Array.isArray(characters) ? characters : Array.from(characters);
+    if (!array.length) return '';
+    return array[index(array.length)];
+  }
+
+  function shuffleArray(array, index){
     for (let i = array.length - 1; i > 0; i--){
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = index(i + 1);
       const temp = array[i];
       array[i] = array[j];
       array[j] = temp;
@@ -212,7 +225,10 @@
 
   function saveState(state){
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        ...state,
+        textOptions: sanitizeTextOptions(state.textOptions)
+      }));
     } catch {}
   }
 
@@ -266,6 +282,8 @@
     ensureStyles();
 
     const state = loadState();
+    const stopActions = [], destroyActions = [];
+    let active = false;
     const tabOrder = ['dice', 'roulette', 'choice', 'text', 'number'];
 
     const container = document.createElement('div');
@@ -357,8 +375,10 @@
         text,
         formatNumber,
         state,
-        awardXp: typeof awardXp === 'function' ? awardXp : () => {},
-        saveState
+        awardXp: (...args) => active && awardXp?.(...args),
+        saveState,
+        onStop: action => stopActions.push(action),
+        onDestroy: action => destroyActions.push(action)
       });
       panel.id = `mini-random-tool-panel-${id}`;
       panel.setAttribute('role', 'tabpanel');
@@ -374,8 +394,18 @@
 
     switchTab(state.activeTab);
 
-    return () => {
-      root.innerHTML = '';
+    return {
+      start(){ active = true; container.inert = false; },
+      stop(){
+        active = false;
+        container.inert = true;
+        stopActions.forEach(action => action());
+      },
+      destroy(){
+        active = false;
+        destroyActions.forEach(action => action());
+        container.remove();
+      }
     };
   }
 
@@ -456,7 +486,7 @@
     return panel;
   }
 
-  function buildRoulettePanel({ text, formatNumber, state, awardXp = () => {}, saveState }){
+  function buildRoulettePanel({ text, formatNumber, state, awardXp = () => {}, saveState, onStop, onDestroy }){
     const panel = document.createElement('div');
     panel.className = 'mini-random-tool__panel';
 
@@ -504,8 +534,8 @@
     panel.appendChild(result);
 
     let wheelRotation = 0;
+    let settledRotation = 0;
     let spinTimer = null;
-    let wheelGeometry = [];
     let cancelWheelLayoutWait = null;
 
     function cancelPendingWheelLayoutWait(){
@@ -671,14 +701,12 @@
       if (!segments.length){
         wheel.style.background = 'linear-gradient(135deg, #4b4b4b, #2b2b2b)';
         labelLayer.innerHTML = '';
-        wheelGeometry = [];
         return;
       }
       const totalWeight = segments.reduce((sum, segment) => sum + segment.weight, 0);
       if (totalWeight <= 0){
         wheel.style.background = 'linear-gradient(135deg, #4b4b4b, #2b2b2b)';
         labelLayer.innerHTML = '';
-        wheelGeometry = [];
         return;
       }
       if (!wheel.offsetWidth){
@@ -692,7 +720,6 @@
       const radius = radiusRaw || 120;
       const distance = Math.max(36, radius * 0.68);
       labelLayer.innerHTML = '';
-      wheelGeometry = [];
       segments.forEach((segment, index) => {
         const fraction = segment.weight / totalWeight;
         const sweep = fraction * 360;
@@ -715,7 +742,6 @@
         textEl.style.transform = `rotate(${-mid}deg)`;
         label.appendChild(textEl);
         labelLayer.appendChild(label);
-        wheelGeometry.push({ id: segment.id, start, end, sweep: actualSweep });
       });
       wheel.style.background = `conic-gradient(${gradientParts.join(',')})`;
       wheel.setAttribute('data-segment-count', String(segments.length));
@@ -734,28 +760,29 @@
 
       const totalWeight = segments.reduce((sum, segment) => sum + segment.weight, 0);
       let threshold = Math.random() * totalWeight;
+      let startWeight = 0;
       let chosenSegment = segments[segments.length - 1];
       for (const segment of segments){
-        threshold -= segment.weight;
-        if (threshold <= 0){
+        if (threshold <= segment.weight || segment === chosenSegment){
           chosenSegment = segment;
           break;
         }
+        threshold -= segment.weight;
+        startWeight += segment.weight;
       }
-      const geometry = wheelGeometry.find((entry) => entry.id === chosenSegment.id);
-      const fallbackSweep = 360 / segments.length;
-      const sweep = geometry ? geometry.sweep : fallbackSweep;
-      const startAngle = geometry ? geometry.start : segments.indexOf(chosenSegment) * fallbackSweep;
-      const offset = sweep * (0.2 + Math.random() * 0.6);
-      const targetAngle = startAngle + offset;
+      const targetAngle = (startWeight + chosenSegment.weight * (0.2 + Math.random() * 0.6)) / totalWeight * 360;
       const extraSpins = prefersReducedMotion ? 0 : 2 + Math.floor(Math.random() * 3);
       const duration = prefersReducedMotion ? 0.6 : 3.2;
-      const targetRotation = wheelRotation - (extraSpins * 360 + targetAngle);
-      wheelRotation = targetRotation % 360;
+      const restingRotation = -targetAngle;
+      const approach = ((wheelRotation - restingRotation) % 360 + 360) % 360;
+      const targetRotation = wheelRotation - (extraSpins * 360 + approach);
+      wheelRotation = restingRotation;
 
       wheel.style.transition = `transform ${duration}s cubic-bezier(0.22, 0.61, 0.36, 1)`;
       wheel.style.transform = `rotate(${targetRotation}deg)`;
       spinButton.disabled = true;
+      list.inert = true;
+      addButton.disabled = true;
       spinButton.textContent = text('.roulette.spinning', '回転中…');
 
       if (spinTimer) clearTimeout(spinTimer);
@@ -765,11 +792,16 @@
     }
 
     function finishSpin(segment){
-      spinButton.disabled = false;
-      spinButton.textContent = text('.roulette.spin', 'ルーレットを回す');
+      spinTimer = null;
+      settledRotation = wheelRotation;
+      showSettledRotation();
+      unlockSpinControls();
       result.innerHTML = '';
       const nameLine = document.createElement('p');
-      nameLine.innerHTML = text('.roulette.result', () => `結果: <strong>${segment.name}</strong>`, { name: segment.name });
+      // The segment label is plain text provided by the player.
+      const ja = document.documentElement.lang?.startsWith('ja');
+      const nameTemplate = text('.roulette.result', ja ? '結果: \u0000' : 'Result: \u0000', { name: '\u0000' });
+      nameLine.textContent = nameTemplate.replace(/<[^>]*>/g, '').replace('\u0000', () => segment.name);
       const xpLine = document.createElement('p');
       xpLine.innerHTML = text('.roulette.xp', () => `+${formatNumber(segment.xp)} EXP 獲得！`, { xp: formatNumber(segment.xp) });
       result.appendChild(nameLine);
@@ -788,22 +820,33 @@
       persistSegments(next);
     });
 
-    spinButton.addEventListener('click', () => {
-      const prefersReducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        : false;
-      if (prefersReducedMotion){
-        wheel.style.transition = 'none';
-        wheel.style.transform = 'rotate(0deg)';
-        wheelRotation = 0;
-      }
-      spin();
+    function unlockSpinControls(){
+      spinButton.disabled = false;
+      spinButton.textContent = text('.roulette.spin', 'ルーレットを回す');
+      addButton.disabled = false;
+      list.inert = false;
+    }
+
+    function cancelSpin(){
+      if (spinTimer === null) return;
+      clearTimeout(spinTimer);
+      spinTimer = null;
+      wheelRotation = settledRotation;
+      showSettledRotation();
+      unlockSpinControls();
+    }
+
+    spinButton.addEventListener('click', spin);
+    onStop(cancelSpin);
+    onDestroy(() => {
+      cancelSpin();
+      cancelPendingWheelLayoutWait();
     });
 
-    wheel.addEventListener('transitionend', () => {
+    function showSettledRotation(){
       wheel.style.transition = 'none';
-      wheel.style.transform = `rotate(${wheelRotation}deg)`;
-    });
+      wheel.style.transform = `rotate(${settledRotation}deg)`;
+    }
 
     renderList();
     renderWheel();
@@ -857,7 +900,7 @@
     return panel;
   }
 
-  function buildTextPanel({ text, state, saveState, awardXp = () => {} }){
+  function buildTextPanel({ text, state, saveState, awardXp = () => {}, onStop, onDestroy }){
     const panel = document.createElement('div');
     panel.className = 'mini-random-tool__panel';
 
@@ -1078,9 +1121,10 @@
       };
     }
 
+    let passwordResult = '';
     function renderResult(){
-      const value = options.lastResult;
-      const type = options.lastType;
+      const value = passwordResult || options.lastResult;
+      const type = passwordResult ? 'password' : options.lastType;
       if (!value){
         resultLabel.textContent = baseResultLabel;
         resultBox.textContent = placeholderText;
@@ -1097,8 +1141,9 @@
     }
 
     function updateResult(type, value){
+      passwordResult = type === 'password' ? value : '';
       options.lastType = type;
-      options.lastResult = value;
+      options.lastResult = type === 'text' ? value : '';
       saveState(state);
       renderResult();
     }
@@ -1133,15 +1178,20 @@
         showLengthError(minLength);
         return;
       }
-      const characters = [];
-      sets.forEach((set) => {
-        characters.push(pickRandomCharacter(set));
-      });
-      while (characters.length < length){
-        characters.push(pickRandomCharacter(pool));
+      let value;
+      try {
+        const characters = sets.map(set => pickRandomCharacter(set, secureRandomIndex));
+        while (characters.length < length){
+          characters.push(pickRandomCharacter(pool, secureRandomIndex));
+        }
+        value = shuffleArray(characters, secureRandomIndex).join('');
+      } catch {
+        const ja = document.documentElement.lang?.startsWith('ja');
+        showStatus(text('.text.secureRandomUnavailable',
+          ja ? '安全な乱数を利用できないため、パスワードを生成できません。'
+            : 'Secure random numbers are unavailable. No password was generated.'), 'error');
+        return;
       }
-      shuffleArray(characters);
-      const value = characters.join('');
       updateResult('password', value);
       const xpGain = Math.max(1, Math.floor((pool.length * length) / 7));
       awardXp(xpGain);
@@ -1169,20 +1219,24 @@
     textButton.addEventListener('click', generateText);
 
     async function copyResult(){
-      if (!options.lastResult) return;
+      const value = passwordResult || options.lastResult;
+      if (!value) return;
       try {
         if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function'){
-          await navigator.clipboard.writeText(options.lastResult);
+          await navigator.clipboard.writeText(value);
         } else {
           const temp = document.createElement('textarea');
-          temp.value = options.lastResult;
+          temp.value = value;
           temp.setAttribute('readonly', 'true');
           temp.style.position = 'fixed';
           temp.style.top = '-9999px';
           document.body.appendChild(temp);
-          temp.select();
-          document.execCommand('copy');
-          document.body.removeChild(temp);
+          try {
+            temp.select();
+            if (!document.execCommand('copy')) throw new Error('Copy command unavailable');
+          } finally {
+            temp.remove();
+          }
         }
         showStatus(text('.text.copied', 'コピーしました！'), 'success');
       } catch {
@@ -1194,6 +1248,13 @@
       copyResult();
     });
 
+    function clearPassword(){
+      if (!passwordResult) return;
+      passwordResult = '';
+      renderResult();
+    }
+    onStop(clearPassword);
+    onDestroy(clearPassword);
     renderResult();
 
     panel.appendChild(lengthRow);

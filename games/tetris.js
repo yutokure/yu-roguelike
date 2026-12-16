@@ -49,6 +49,7 @@
     function cloneMat(m){ return m.map(r=>r.slice()); }
     function rotate(mat, dir){ const h=mat.length,w=mat[0].length; const r=Array.from({length:w},()=>Array(h).fill(0)); for(let y=0;y<h;y++) for(let x=0;x<w;x++){ if(dir>0) r[x][h-1-y]=mat[y][x]; else r[w-1-x][y]=mat[y][x]; } return r; }
     function collides(px,py,mat){ const h=mat.length,w=mat[0].length; for(let y=0;y<h;y++) for(let x=0;x<w;x++){ if(!mat[y][x]) continue; const gx=px+x, gy=py+y; if(gx<0||gx>=COLS||gy>=ROWS) return true; if(gy>=0 && grid[gy][gx]) return true; } return false; }
+    function aboveBoard(){ return cur.mat.some((row, y) => cur.y + y < 0 && row.some(Boolean)); }
     function merge(){ const h=cur.mat.length,w=cur.mat[0].length; for(let y=0;y<h;y++) for(let x=0;x<w;x++){ if(!cur.mat[y][x]) continue; const gx=cur.x+x, gy=cur.y+y; if(gy>=0) grid[gy][gx]={k:cur.k,c:colors[cur.k]}; } }
     function hardDropDist(){ let d=0; while(!collides(cur.x, cur.y+d+1, cur.mat)) d++; return d; }
 
@@ -231,7 +232,8 @@
     function rotatePiece(dir){ const r=rotate(cur.mat,dir); // simplistic wall-kick: try few offsets
       const kicks=[[0,0], [1,0], [-1,0], [0,-1], [2,0], [-2,0]]; for(const [kx,ky] of kicks){ if(!collides(cur.x+kx, cur.y+ky, r)){ cur.mat=r; cur.x+=kx; cur.y+=ky; cur.lastAction='rotate'; if(cur.k==='T') tspinFlag='T'; if(collides(cur.x, cur.y+1, cur.mat)) lockAcc=0; return; } } }
 
-        function lock(){
+    function lock(){
+      if (aboveBoard()){ finishGame(); return; }
       const landingCells = [];
       const h = cur.mat.length, w = cur.mat[0].length;
       for (let y = 0; y < h; y++){
@@ -293,6 +295,7 @@
     function hardDrop(){
       const d = hardDropDist();
       cur.y += d;
+      if (aboveBoard()){ finishGame(); draw(); return; }
       boardPulse = Math.max(boardPulse, 0.22 + Math.min(0.18, d * 0.02));
       awardXp(1, { type:'harddrop' });
       if (d > 0){
@@ -491,7 +494,9 @@
       });
     }
 
-    function onKey(e){ if(['ArrowLeft','ArrowRight','ArrowDown','ArrowUp','Space','KeyZ','KeyX','KeyC','KeyR'].some(k=>k===e.code)) e.preventDefault();
+    function onKey(e){
+      if (!running || ended || e.defaultPrevented) return;
+      if(['ArrowLeft','ArrowRight','ArrowDown','ArrowUp','Space','KeyZ','KeyX','KeyC','KeyR'].some(k=>k===e.code)) e.preventDefault();
       if(e.code==='ArrowLeft') move(-1);
       else if(e.code==='ArrowRight') move(1);
       else if(e.code==='ArrowDown') softDrop();
@@ -527,10 +532,10 @@
         raf = requestAnimationFrame(loop);
       }
     }
-    function start(){ if(running) return; running=true; disableHostRestart(); raf=requestAnimationFrame(loop); }
+    function start(){ if(running || ended) return; running=true; last=0; disableHostRestart(); raf=requestAnimationFrame(loop); }
     function stop(opts = {}){ if(!running) return; running=false; cancelAnimationFrame(raf); if(!opts.keepShortcutsDisabled){ enableHostRestart(); } }
     function destroy(){ try{ stop(); canvas.remove(); document.removeEventListener('keydown', onKey); }catch{} }
-    function restart(){ stop({ keepShortcutsDisabled: true }); grid=Array.from({length:ROWS},()=>Array(COLS).fill(null)); refillBag(); cur=newPiece(); nextQ=[newPiece(),newPiece(),newPiece()]; hold=null; holdUsed=false; totalLines=0; ren=-1; tspinFlag=null; ended=false; lineBursts=[]; landingRipples=[]; particles=[]; floatingTexts=[]; boardShockwaves=[]; boardPulse=0; start(); }
+    function restart(){ stop({ keepShortcutsDisabled: true }); grid=Array.from({length:ROWS},()=>Array(COLS).fill(null)); refillBag(); cur=newPiece(); nextQ=[newPiece(),newPiece(),newPiece()]; hold=null; holdUsed=false; fallAcc=0; lockAcc=0; totalLines=0; ren=-1; tspinFlag=null; ended=false; lineBursts=[]; landingRipples=[]; particles=[]; floatingTexts=[]; boardShockwaves=[]; boardPulse=0; start(); }
     function getScore(){ return totalLines; }
 
     document.addEventListener('keydown', onKey, { passive:false });

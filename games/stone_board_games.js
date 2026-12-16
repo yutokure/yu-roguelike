@@ -150,11 +150,10 @@
   }
 
   function immediateWinCount(board, cfg, color){
-    let moves = collectMoves(board, cfg);
-    moves = filterRenjuLegalMoves(board, cfg, moves, color);
+    const moves = collectMoves(board, cfg);
     let count = 0;
     for (const mv of moves){
-      if (wouldWin(board, cfg.cols, cfg.rows, mv.x, mv.y, color, cfg.winLength)){
+      if (wouldWin(board, cfg.cols, cfg.rows, mv.x, mv.y, color, cfg.winLength) && !detectRenjuFoul(board, cfg, mv.x, mv.y, color)){
         count++;
         if (count >= 3) break;
       }
@@ -289,93 +288,79 @@
     return result;
   }
 
-  function collectRenjuPatternMatches(board, cfg, color, x, y){
-    const threeMap = new Map();
-    const fourMap = new Map();
-    const patterns = [
-      { pattern: '01110', len: 5, type: 'three' },
-      { pattern: '010110', len: 6, type: 'three' },
-      { pattern: '011010', len: 6, type: 'three' },
-      { pattern: '011110', len: 6, type: 'four' }
-    ];
+  function detectRenjuFoul(board, cfg, x, y, color){
+    if (!cfg.renju || color !== (cfg.renju.restrictedColor ?? PLAYER)) return null;
+    const { cols, rows } = cfg;
+    if (!inBounds(cols, rows, x, y) || board[y][x] !== EMPTY) return null;
+
+    const cell = (dx, dy, offset) => {
+      const nx = x + dx * offset, ny = y + dy * offset;
+      return inBounds(cols, rows, nx, ny) ? board[ny][nx] : -color;
+    };
+    const positions = (dx, dy, offsets) => offsets.map(i => ({ x: x + dx * i, y: y + dy * i }));
+    let hasWin = false;
+    const threes = [];
+    const fours = [];
     for (const [dx, dy] of DIRS){
-      const backward = [];
-      let nx = x - dx, ny = y - dy;
-      while (inBounds(cfg.cols, cfg.rows, nx, ny)){
-        backward.unshift({ x: nx, y: ny });
-        nx -= dx; ny -= dy;
+      let first = 0, last = 0;
+      while (cell(dx, dy, first - 1) === color) first--;
+      while (cell(dx, dy, last + 1) === color) last++;
+      if (last - first + 1 > 5){
+        const cells = [];
+        for (let i = first; i <= last; i++) cells.push({ x: x + dx * i, y: y + dy * i });
+        return { type: 'renju_overline', cells, origin: { x, y } };
       }
-      const forward = [];
-      nx = x; ny = y;
-      while (inBounds(cfg.cols, cfg.rows, nx, ny)){
-        forward.push({ x: nx, y: ny });
-        nx += dx; ny += dy;
+      if (last - first + 1 === 5) hasWin = true;
+      if (hasWin) continue;
+
+      // Only windows containing the new stone can create a new threat.
+      let line = '';
+      let neighbors = 0;
+      for (let i = -5; i <= 5; i++){
+        const v = cell(dx, dy, i);
+        if (i && v === color) neighbors++;
+        line += i === 0 || v === color ? '1' : v === EMPTY ? '0' : '2';
       }
-      const coords = backward.concat(forward);
-      if (!coords.length) continue;
-      const statuses = coords.map(pos => {
-        const val = board[pos.y][pos.x];
-        if (val === color) return '1';
-        if (val === EMPTY) return '0';
-        return '2';
-      });
-      const coordsWithSentinel = [null].concat(coords, [null]);
-      const statusesWithSentinel = ['2'].concat(statuses, ['2']);
-      const stoneIndex = backward.length + 1; // index inside sentinel arrays
-      for (const def of patterns){
-        for (let i = 0; i <= statusesWithSentinel.length - def.len; i++){
-          const sliceStr = statusesWithSentinel.slice(i, i + def.len).join('');
-          if (sliceStr !== def.pattern) continue;
-          if (!(i <= stoneIndex && stoneIndex < i + def.len)) continue;
-          const sliceCoords = coordsWithSentinel.slice(i, i + def.len).filter(Boolean);
-          if (!sliceCoords.length) continue;
-          const key = sliceCoords.map(c => `${c.x},${c.y}`).join('|');
-          const target = def.type === 'four' ? fourMap : threeMap;
-          if (!target.has(key)) target.set(key, sliceCoords);
+      if (neighbors < 2) continue;
+
+      const stoneOffsets = (from, span) => {
+        const offsets = [];
+        for (let j = from; j < from + span; j++) if (line[j] === '1') offsets.push(j - 5);
+        return offsets;
+      };
+      const foundFours = new Set(), foundThrees = new Set();
+      if (neighbors >= 3){
+        for (let i = 1; i <= 5; i++){
+          const segment = line.slice(i, i + 5);
+          if (segment.includes('2') || segment.indexOf('0') < 0 || segment.indexOf('0') !== segment.lastIndexOf('0')) continue;
+          if (line[i - 1] === '1' || line[i + 5] === '1') continue; // filling the gap would make an overline
+          const offsets = stoneOffsets(i, 5), key = offsets.join(',');
+          // A straight open four has two endpoints but is only one four.
+          if (!foundFours.has(key)){
+            foundFours.add(key);
+            fours.push(positions(dx, dy, offsets));
+          }
+        }
+      }
+      for (let i = 0; i <= 5; i++){
+        const segment = line.slice(i, i + 6);
+        if (segment !== '011100' && segment !== '001110' && segment !== '010110' && segment !== '011010') continue;
+        if (5 <= i || 5 >= i + 5) continue;
+        if (cell(dx, dy, i - 6) === color || cell(dx, dy, i + 1) === color) continue;
+        const offsets = stoneOffsets(i, 6), key = offsets.join(',');
+        if (!foundThrees.has(key)){
+          foundThrees.add(key);
+          threes.push(positions(dx, dy, offsets));
         }
       }
     }
-    return {
-      openThrees: Array.from(threeMap.values()),
-      openFours: Array.from(fourMap.values())
-    };
-  }
-
-  function detectRenjuFoul(board, cfg, x, y, color){
-    if (!cfg.renju) return null;
-    const restricted = cfg.renju.restrictedColor ?? PLAYER;
-    if (color !== restricted) return null;
-    if (!inBounds(cfg.cols, cfg.rows, x, y)) return null;
-    if (board[y][x] !== EMPTY) return null;
-
-    board[y][x] = color;
-    const sequences = gatherOpenSequencesAt(board, cfg, color, x, y);
-    let overlineSeq = null;
-    for (const seq of sequences){
-      if (seq.len > cfg.winLength){
-        overlineSeq = seq;
-        break;
-      }
-    }
-    const hasWin = checkWin(board, cfg.cols, cfg.rows, x, y, color, cfg.winLength);
-    const patterns = collectRenjuPatternMatches(board, cfg, color, x, y);
-    board[y][x] = EMPTY;
-
-    if (overlineSeq){
-      const cells = dedupeCells(overlineSeq.stones || []);
-      return { type: 'renju_overline', cells, origin: { x, y } };
-    }
-    if (!hasWin){
-      if (patterns.openFours.length >= 2){
-        const cells = dedupeCells(patterns.openFours.slice(0, 2).flat());
-        return { type: 'renju_double_four', cells, origin: { x, y } };
-      }
-      if (patterns.openThrees.length >= 2){
-        const cells = dedupeCells(patterns.openThrees.slice(0, 2).flat());
-        return { type: 'renju_double_three', cells, origin: { x, y } };
-      }
-    }
-    return null;
+    if (hasWin) return null;
+    const threats = fours.length >= 2 ? fours : threes.length >= 2 ? threes : null;
+    return threats ? {
+      type: threats === fours ? 'renju_double_four' : 'renju_double_three',
+      cells: dedupeCells(threats.slice(0, 2).flat()),
+      origin: { x, y }
+    } : null;
   }
 
   function filterRenjuLegalMoves(board, cfg, moves, color){
@@ -638,8 +623,7 @@
     if (difficulty !== 'EASY'){
       // Block imminent player win
       for (const mv of moves){
-        if (cfg.renju && detectRenjuFoul(board, cfg, mv.x, mv.y, PLAYER)) continue;
-        if (wouldWin(board, cols, rows, mv.x, mv.y, PLAYER, winLength)) return mv;
+        if (wouldWin(board, cols, rows, mv.x, mv.y, PLAYER, winLength) && !detectRenjuFoul(board, cfg, mv.x, mv.y, PLAYER)) return mv;
       }
     }
     if (difficulty === 'EASY'){
@@ -650,10 +634,18 @@
       const mv = ticTacToeBestMove(board, cfg);
       if (mv) return mv;
     }
-    // Score moves
+    // Keep every immediate win/block above. Only the deeper, heuristic search is bounded.
+    // Rank attack and defense together so the shortlist includes moves that stop a developing line.
+    const boundedRenju = cfg.renju && difficulty === 'HARD';
+    if (boundedRenju){
+      moves = moves.map(mv => ({ mv, rank: evaluateMove(board, cfg, mv, AI) + 0.65 * evaluateMove(board, cfg, mv, PLAYER) }))
+        .sort((a, b) => b.rank - a.rank).slice(0, 12).map(entry => entry.mv);
+    }
+    const deadline = boundedRenju ? performance.now() + 40 : Infinity;
     let best = null;
     let bestScore = -Infinity;
     for (const mv of moves){
+      if (best && performance.now() >= deadline) break;
       let score = evaluateMove(board, cfg, mv, AI);
       if (difficulty === 'HARD'){
         board[mv.y][mv.x] = AI;
@@ -663,12 +655,14 @@
 
         const playerImmediateWins = immediateWinCount(board, cfg, PLAYER);
         if (playerImmediateWins >= 2){
-          board[mv.y][mv.x] = EMPTY;
           score -= 540 + playerImmediateWins * 80;
-          if (score <= bestScore - 120) continue;
+          if (score <= bestScore - 120){
+            board[mv.y][mv.x] = EMPTY;
+            continue;
+          }
         }
 
-        const branchLimit = cfg.dropMode ? 5 : 6;
+        const branchLimit = boundedRenju ? 3 : cfg.dropMode ? 5 : 6;
         const replies = prioritizeMovesForColor(board, cfg, PLAYER, branchLimit);
         let worstThreat = 0;
         for (const rep of replies){
@@ -1108,7 +1102,12 @@
           : (turn === PLAYER
             ? t('hud.status.playerTurn', 'あなたの番')
             : t('hud.status.aiTurn', 'AIの番'));
-        ctx.fillText(statusText, offsetX + 8, offsetY - 12);
+        if (offsetY < 24){
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(0, 0, ctx.measureText(statusText).width + 16, 20);
+          ctx.fillStyle = '#f8fafc';
+        }
+        ctx.fillText(statusText, offsetX + 8, Math.max(16, offsetY - 12));
         if (ended){
           ctx.fillStyle = 'rgba(15,23,42,0.7)';
           ctx.fillRect(0, canvas.height/2 - 40, canvas.width, 80);
@@ -1304,7 +1303,8 @@
       }
       function getScore(){ let player=0, ai=0; for (let y=0;y<cfg.rows;y++) for (let x=0;x<cfg.cols;x++){ if(board[y][x]===PLAYER) player++; else if(board[y][x]===AI) ai++; } return player - ai; }
 
-      return { start, stop, destroy, getScore };
+      const getRecordScore = () => ended && resultState.key === key('overlay.result.win') ? 1 : undefined;
+      return { start, stop, destroy, getScore, getRecordScore };
     };
   }
 

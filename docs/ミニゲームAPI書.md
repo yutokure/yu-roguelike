@@ -19,7 +19,7 @@
 7) 記録（records）: ホストはゲームごとに以下を自動で集計/保存します。
    - `totalExpEarned`: `awardXp` 呼び出しで実際に加算されたEXPの通算（四捨五入せず小数含むが保存は数値）。
    - `totalPlays`: 「開始→終了」の1サイクルで+1。
-   - `bestScore`: `runtime.getScore?.()` を終了時に呼び、最大値を保持（未実装なら無視）。
+   - `bestScore`: `runtime.getRecordScore?.()` があれば優先し、なければ `runtime.getScore?.()` の有限な数値を採用。未確定の場合は `null` / `undefined` を返す。記録先は開始したゲームIDで固定。
    - `lastPlayedAt`: 終了時に `Date.now()` を保存。
 
 ## マニフェスト（games/manifest.json.js）
@@ -59,6 +59,7 @@ MiniGameDef:
 interface MiniGameOptions {
   difficulty: 'EASY'|'NORMAL'|'HARD';
   shortcuts: MiniShortcutController;
+  requestQuit?: () => void; // ホストの通常終了（ゲーム内の閉じるボタン用）
   player?: MiniPlayerApi; // v0.3 以降で提供。古いホストでは undefined
 }
 
@@ -80,11 +81,13 @@ interface MiniGameRuntime {
   start(): void;   // 実行開始または再開（Pause→Resumeでも呼ばれる）
   stop(): void;    // 一時停止 or 終了（タイマー停止、必要なら状態保持）
   destroy(): void; // 完全破棄（DOM/イベント/タイマーを必ず解放）
-  getScore?(): number; // 任意：記録表示や保存に使う
+  getRecordScore?(): number | null | undefined; // ホスト記録向けの比較値
+  getScore?(): number | object; // 従来どおりのスコアまたはゲーム内の統計
 }
 ```
 
 備考:
+- 一時停止中と終了後の `awardXp` は0を返します。1回に指定できる量は ±99,999,999 EXP まで。加算と集計は即時、HUDは描画単位、全体保存は最大約300msまとめ、ゲーム終了・ページ離脱では即保存します。一度の報酬で複数レベルが変わる場合、ゲーム上の増減を保って一括処理します。
 - `awardXp(n, meta)` は EXP を即時加算し、HUD/ポップを更新します。戻り値として実際に加算された数値（number）を返します。
 - `opts.difficulty` はタブのUIから選択された値（`EASY|NORMAL|HARD`）。ゲームロジックやスピードに反映してください。
 - `opts.shortcuts` はミニEXP共通のショートカットコントローラー。`enableKey/disableKey/reset` などでタブ側ショートカットと連動します。

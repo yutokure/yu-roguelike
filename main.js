@@ -2583,25 +2583,22 @@ function adjustPlayerLevel(delta) {
     if (!Number.isFinite(delta) || delta === 0) return 0;
     let changed = 0;
     if (delta > 0) {
-        for (let i = 0; i < delta; i++) {
-            player.level += 1;
-            player.maxHp += PLAYER_LEVEL_HP_GAIN;
-            player.attack += PLAYER_LEVEL_ATTACK_GAIN;
-            player.defense += PLAYER_LEVEL_DEFENSE_GAIN;
-            changed += 1;
-        }
+        changed = Math.ceil(delta);
+        player.level += changed;
+        player.maxHp += changed * PLAYER_LEVEL_HP_GAIN;
+        player.attack += changed * PLAYER_LEVEL_ATTACK_GAIN;
+        player.defense += changed * PLAYER_LEVEL_DEFENSE_GAIN;
         player.hp = getEffectivePlayerMaxHp();
         player.restoreSatietyToMax();
     } else {
-        const steps = Math.abs(delta);
-        for (let i = 0; i < steps; i++) {
-            if (player.level <= 1) break;
-            player.level -= 1;
-            player.maxHp = Math.max(PLAYER_BASE_MAX_HP, player.maxHp - PLAYER_LEVEL_HP_GAIN);
-            player.attack = Math.max(PLAYER_BASE_ATTACK, player.attack - PLAYER_LEVEL_ATTACK_GAIN);
-            player.defense = Math.max(PLAYER_BASE_DEFENSE, player.defense - PLAYER_LEVEL_DEFENSE_GAIN);
-            changed -= 1;
+        const steps = Math.min(Math.ceil(Math.abs(delta)), Math.max(0, player.level - 1));
+        if (steps > 0) {
+            player.level -= steps;
+            player.maxHp = Math.max(PLAYER_BASE_MAX_HP, player.maxHp - steps * PLAYER_LEVEL_HP_GAIN);
+            player.attack = Math.max(PLAYER_BASE_ATTACK, player.attack - steps * PLAYER_LEVEL_ATTACK_GAIN);
+            player.defense = Math.max(PLAYER_BASE_DEFENSE, player.defense - steps * PLAYER_LEVEL_DEFENSE_GAIN);
         }
+        changed = steps ? -steps : 0;
         enforceEffectiveHpCap();
         player.recalculateSatietyMax({ clampCurrent: true });
     }
@@ -3935,6 +3932,10 @@ let __miniManifest = null; // [{id,name,entry,version,author,icon,description}]
 let __miniGameRegistry = {}; // id -> def
 let __miniGameWaiters = {};  // id -> [resolve]
 let __currentMini = null;    // runtime
+let __miniSession = null;   // Token and immutable game ID, including while loading.
+let __miniAwardDepth = 0;
+let __miniAwardFrame = null;
+let __miniPendingBadge = 0;
 let __miniSessionExp = 0;    // セッション内の獲得EXP純増減
 let __miniPaused = false;
 
@@ -12991,11 +12992,6 @@ function refreshModMakerPreview() {
     updateModMakerOutputView(buildModMakerOutput());
 }
 
-if (window.ModMakerTool) {
-    window.ModMakerTool.getState = () => getModMakerStateSnapshot();
-    window.ModMakerTool.setState = (snapshot) => applyModMakerStateSnapshot(snapshot);
-}
-
 function formatAlgorithmLines(code) {
     const normalized = (code || '').replace(/\r\n/g, '\n').trim();
     if (!normalized) {
@@ -13738,6 +13734,10 @@ function writeGameSnapshot() {
 
 function saveAll() {
     __pendingSaveRequest = null;
+    if (__pendingMiniSaveTimer !== null) {
+        clearTimeout(__pendingMiniSaveTimer);
+        __pendingMiniSaveTimer = null;
+    }
     if (isSandboxActive() || isSandboxGodModeEnabled() || gameSaveBlocked) return false;
     try {
         writeGameSnapshot();
@@ -13752,7 +13752,7 @@ function saveAll() {
 // 書き込み失敗時に、次の自動保存が失敗したインポートを確定しないよう元に戻す。
 function importGameStateSnapshot(snapshot) {
     validateGameStateSnapshot(snapshot);
-    if (isSandboxActive() || isSandboxGodModeEnabled() || __currentMini) throw gameSaveError('busy');
+    if (isSandboxActive() || isSandboxGodModeEnabled() || __miniSession) throw gameSaveError('busy');
     assertSaveUnchanged();
     if (gameSaveBlocked && !window.confirm(translate('game.events.data.replaceUnreadable'))) {
         throw gameSaveError('cancelled');
@@ -13774,13 +13774,23 @@ function importGameStateSnapshot(snapshot) {
 }
 
 let __pendingSaveRequest = null;
+let __pendingMiniSaveTimer = null;
+const MINI_SAVE_INTERVAL_MS = 300;
 
 // 同じ操作の報酬・実績をまとめる。ターン確定などで先に saveAll() したら再保存しない。
 function scheduleSaveAll({ playtimeOnly = false } = {}) {
     if (isSandboxActive() || __pendingSaveRequest === 'action') return;
     if (playtimeOnly) {
         // 時計だけの変化では毎秒書き込まず、次の保存かページ離脱時に含める。
-        __pendingSaveRequest = 'playtime';
+        if (!__pendingSaveRequest) __pendingSaveRequest = 'playtime';
+        return;
+    }
+    if (__miniAwardDepth > 0) {
+        // 報酬の反映は即時、全体保存は頻度を制限。終了・離脱では待たずに保存する。
+        __pendingSaveRequest = 'mini';
+        if (__pendingMiniSaveTimer === null) {
+            __pendingMiniSaveTimer = setTimeout(flushPendingSave, MINI_SAVE_INTERVAL_MS);
+        }
         return;
     }
     __pendingSaveRequest = 'action';
@@ -13798,8 +13808,10 @@ document.addEventListener('visibilitychange', () => {
 window.scheduleSaveAll = scheduleSaveAll;
 window.getGameStateSnapshot = getGameStateSnapshot;
 window.applyGameStateSnapshot = applyGameStateSnapshot;
-window.getModMakerStateSnapshot = getModMakerStateSnapshot;
-window.applyModMakerStateSnapshot = applyModMakerStateSnapshot;
+window.getModMakerStateSnapshot = () => window.ModMakerTool?.getState
+    ? window.ModMakerTool.getState() : getModMakerStateSnapshot();
+window.applyModMakerStateSnapshot = (snapshot) => window.ModMakerTool?.setState
+    ? window.ModMakerTool.setState(snapshot) : applyModMakerStateSnapshot(snapshot);
 window.importGameStateSnapshot = importGameStateSnapshot;
 
 // カメラ（プレイヤー中心に追従）
@@ -19779,25 +19791,36 @@ function spendExp(amount, opts = { source: 'misc', reason: '', popup: true }) {
     if (!Number.isFinite(v) || v <= 0) return 0;
     let remaining = v;
     let totalSpent = 0;
-    while (remaining > 0) {
+    if (opts.source === 'mini') {
+        // Custom tasks can cost many levels’ worth of EXP. Settle once,
+        // leaving the same residual EXP and floor of level 1 as repeated spends.
         const available = Math.max(0, Math.floor(Number(player.exp) || 0));
-        if (available >= remaining) {
-            player.exp = available - remaining;
-            totalSpent += remaining;
-            remaining = 0;
-            break;
+        const levels = Math.min(Math.max(0, player.level - 1), Math.ceil(Math.max(0, v - available) / 1000));
+        if (levels > 0) adjustPlayerLevel(-levels);
+        const total = available + levels * 1000;
+        totalSpent = Math.min(v, total);
+        player.exp = total - totalSpent;
+    } else {
+        while (remaining > 0) {
+            const available = Math.max(0, Math.floor(Number(player.exp) || 0));
+            if (available >= remaining) {
+                player.exp = available - remaining;
+                totalSpent += remaining;
+                remaining = 0;
+                break;
+            }
+            if (available > 0) {
+                player.exp = 0;
+                totalSpent += available;
+                remaining -= available;
+            }
+            if (remaining <= 0) break;
+            const leveledDown = adjustPlayerLevel(-1);
+            if (leveledDown >= 0) {
+                break;
+            }
+            player.exp = Math.max(0, Math.floor(Number(player.exp) || 0) + 1000);
         }
-        if (available > 0) {
-            player.exp = 0;
-            totalSpent += available;
-            remaining -= available;
-        }
-        if (remaining <= 0) break;
-        const leveledDown = adjustPlayerLevel(-1);
-        if (leveledDown >= 0) {
-            break;
-        }
-        player.exp = Math.max(0, Math.floor(Number(player.exp) || 0) + 1000);
     }
     const normalizedExp = Math.max(0, Math.floor(Number(player.exp) || 0));
     player.exp = normalizedExp;
@@ -19815,7 +19838,7 @@ function spendExp(amount, opts = { source: 'misc', reason: '', popup: true }) {
         } catch {}
     }
     try { markUiDirty(); } catch {}
-    try { renderMiniExpPlayerHud(); } catch {}
+    if (!__miniAwardDepth) { try { renderMiniExpPlayerHud(); } catch {} }
     scheduleSaveAll();
     return totalSpent;
 }
@@ -19830,15 +19853,14 @@ function grantExp(amount, opts = { source: 'misc', reason: '', popup: true }) {
     if (v <= 0 || !Number.isFinite(nextExp)) return 0;
     player.exp = nextExp;
     recordAchievementEvent('exp_earned', { amount: v, source: opts?.source, reason: opts?.reason });
-    let leveled = 0;
     while (player.exp >= 1000) {
-        player.exp -= 1000;
+        const levels = opts.source === 'mini' ? Math.floor(player.exp / 1000) : 1;
+        player.exp -= levels * 1000;
         const beforeLevel = player.level;
         const beforeMaxHp = player.maxHp;
         const beforeAttack = player.attack;
         const beforeDefense = player.defense;
-        adjustPlayerLevel(1);
-        leveled++;
+        adjustPlayerLevel(levels);
         try { showLevelUpPopup(); } catch {}
         try {
             const levelDisplay = formatNumberLocalized(player.level);
@@ -19889,7 +19911,7 @@ function grantExp(amount, opts = { source: 'misc', reason: '', popup: true }) {
     }
     refreshSatietyActivation({ notify: true });
     try { markUiDirty(); } catch {}
-    try { renderMiniExpPlayerHud(); } catch {}
+    if (!__miniAwardDepth) { try { renderMiniExpPlayerHud(); } catch {} }
     scheduleSaveAll();
     return v;
 }
@@ -21884,37 +21906,47 @@ function damagePlayerFromMini(amount, opts = {}) {
     return adjustPlayerHpFromMini(-Math.abs(value), opts);
 }
 
-function awardXpFromMini(n, meta = null) {
-    const amount = Number(n) || 0;
-    if (!Number.isFinite(amount) || amount === 0) return 0;
-    ensureAudio();
-    const isGain = amount > 0;
-    if (isGain) playSfx && playSfx('pickup');
-    else playSfx && playSfx('damage');
-    const metaObj = (meta && typeof meta === 'object') ? meta : null;
-    const reasonText = metaObj?.reason || metaObj?.type || (typeof meta === 'string' ? meta : '');
-    const gameId = metaObj?.gameId || (typeof meta === 'string' ? meta : (miniExpState.selected || 'unknown'));
-    let delta = 0;
-    if (isGain) {
-        const gained = grantExp(amount, { source: 'mini', reason: reasonText, popup: false });
-        if (!gained) return 0;
-        delta = Number(gained) || 0;
-        showMiniExpBadge(`+${Math.floor(delta)} EXP`, { tone: 'gain' });
-    } else {
-        const spent = spendExp(-amount, { source: 'mini', reason: reasonText, popup: false });
-        if (!spent) return 0;
-        delta = -Number(spent || 0);
-        showMiniExpBadge(`-${Math.floor(spent)} EXP`, { tone: 'loss' });
+function flushMiniAwardUi() {
+    if (__miniAwardFrame !== null) {
+        cancelAnimationFrame(__miniAwardFrame);
+        __miniAwardFrame = null;
     }
+    const delta = __miniPendingBadge;
+    __miniPendingBadge = 0;
     renderMiniExpPlayerHud();
-    __miniSessionExp += delta;
+    renderMiniExpRecords();
+    if (delta) {
+        const amount = formatNumberLocalized(Math.abs(delta), { maximumFractionDigits: 2 });
+        showMiniExpBadge(`${delta > 0 ? '+' : '-'}${amount} EXP`, { tone: delta > 0 ? 'gain' : 'loss' });
+    }
+}
+
+const MINI_MAX_AWARD = 99999999; // Largest supported custom ToDo EXP value.
+function awardXpFromMini(session, n, meta = null) {
+    if (__miniSession !== session || session.closing || __miniPaused) return 0;
+    const amount = Number(n);
+    if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > MINI_MAX_AWARD) return 0;
+    const reason = typeof meta === 'string' ? meta : meta?.reason || meta?.type;
+    let delta;
+    __miniAwardDepth++;
     try {
-        const gid = gameId || miniExpState.selected || 'unknown';
-        const rec = (miniExpState.records[gid] ||= { id: gid, bestScore: 0, totalPlays: 0, totalExpEarned: 0, lastPlayedAt: 0 });
-        rec.totalExpEarned = (rec.totalExpEarned||0) + delta;
-        renderMiniExpRecords();
-        saveAll();
-    } catch {}
+        delta = amount > 0
+            ? grantExp(amount, { source: 'mini', reason, popup: false })
+            : -spendExp(-amount, { source: 'mini', reason, popup: false });
+        if (!delta) return 0;
+        __miniSessionExp += delta;
+        const rec = (miniExpState.records[session.id] ||= { id: session.id, bestScore: 0, totalPlays: 0, totalExpEarned: 0, lastPlayedAt: 0 });
+        rec.totalExpEarned = (rec.totalExpEarned || 0) + delta;
+        scheduleSaveAll();
+    } finally {
+        __miniAwardDepth--;
+    }
+    if (__miniAwardFrame === null) {
+        ensureAudio();
+        playSfx && playSfx(delta > 0 ? 'pickup' : 'damage');
+        __miniAwardFrame = requestAnimationFrame(flushMiniAwardUi);
+    }
+    __miniPendingBadge += delta;
     return delta;
 }
 
@@ -21923,22 +21955,21 @@ function getMiniExpBalance() {
 }
 window.getMiniExpBalance = getMiniExpBalance;
 
-async function startSelectedMiniGame() {
-    if (!miniExpState.selected || __currentMini) return;
-    const list = __miniManifest || await loadMiniManifestOnce();
-    const def = list.find(x => x.id === miniExpState.selected);
-    if (!def) return;
+async function startSelectedMiniGame(id = miniExpState.selected) {
+    if (!id || __miniSession) return;
+    const session = { id, closing: false };
+    __miniSession = session;
     if (miniexpStartBtn) miniexpStartBtn.disabled = true;
     setMiniExpPlaceholderState('game-loading');
-    let mod = null;
+    let mod, def, list;
     try {
+        list = __miniManifest || await loadMiniManifestOnce();
+        def = list.find(x => x.id === id);
+        if (!def) throw new Error('Mini-game not found');
         mod = await loadMiniGameScript(def);
+        if (typeof mod?.create !== 'function') throw new Error('Mini-game cannot be created');
     } catch (err) {
-        setMiniExpPlaceholderState('game-load-error');
-        if (miniexpStartBtn) miniexpStartBtn.disabled = false;
-        return;
-    }
-    if (!mod || typeof mod.create !== 'function') {
+        __miniSession = null;
         setMiniExpPlaceholderState('game-load-error');
         if (miniexpStartBtn) miniexpStartBtn.disabled = false;
         return;
@@ -21974,25 +22005,28 @@ async function startSelectedMiniGame() {
             shortcuts: shortcutController,
             player: playerApi,
             dungeon: createMiniGameDungeonApi(),
-            localization
-        };
-        runtime = mod.create(miniexpContainer, (n, meta) => {
-            let payload;
-            if (meta && typeof meta === 'object') {
-                payload = Object.assign({ gameId: def.id }, meta);
-            } else if (typeof meta === 'string') {
-                payload = { gameId: def.id, reason: meta };
-            } else {
-                payload = { gameId: def.id };
+            localization,
+            requestQuit: () => {
+                if (__miniSession === session && __currentMini) quitMiniGame();
             }
-            return awardXpFromMini(n, payload);
-        }, createOptions);
+        };
+        const guardedPlayer = Object.fromEntries(Object.entries(playerApi).map(([key, fn]) => [
+            key,
+            key === 'getState' ? fn : (...args) => {
+                if (__miniSession !== session || session.closing || __miniPaused) return undefined;
+                return fn(...args);
+            }
+        ]));
+        createOptions.player = guardedPlayer;
+        runtime = mod.create(miniexpContainer, (n, meta) => awardXpFromMini(session, n, meta), createOptions);
         if (!runtime || !['object', 'function'].includes(typeof runtime)) {
             throw new TypeError('Mini-game did not return a runtime');
         }
         if (typeof runtime.start === 'function') runtime.start();
     } catch (err) {
-        try { runtime?.destroy?.(); } catch {}
+        session.closing = true;
+        try { destroyMiniRuntime(runtime); } catch {}
+        __miniSession = null;
         if (miniexpContainer) miniexpContainer.replaceChildren();
         resetMiniShortcutState();
         setMiniExpPlaceholderState('game-start-error');
@@ -22012,29 +22046,36 @@ async function startSelectedMiniGame() {
     if (miniexpQuitBtn) miniexpQuitBtn.disabled = false;
 }
 
+function destroyMiniRuntime(runtime) {
+    if (typeof runtime?.destroy === 'function') runtime.destroy();
+    else if (typeof runtime === 'function') runtime();
+}
+
 function quitMiniGame() {
-    if (!__currentMini) return;
-    let finalScore = NaN;
-    try { __currentMini.stop && __currentMini.stop(); } catch {}
+    const session = __miniSession;
+    const runtime = __currentMini;
+    if (!runtime || !session || session.closing) return;
+    session.closing = true;
+    let finalScore;
+    try { runtime.stop?.(); } catch {}
     try {
-        finalScore = (typeof __currentMini.getScore === 'function') ? Number(__currentMini.getScore()) : NaN;
+        finalScore = typeof runtime.getRecordScore === 'function'
+            ? runtime.getRecordScore() : runtime.getScore?.();
     } catch {}
-    try { __currentMini.destroy && __currentMini.destroy(); } catch {}
-    // 記録更新（プレイ回数/ベストスコア/最終プレイ時刻）
-    try {
-        const gid = miniExpState.selected || 'unknown';
-        const rec = (miniExpState.records[gid] ||= { id: gid, bestScore: 0, totalPlays: 0, totalExpEarned: 0, lastPlayedAt: 0 });
-        rec.totalPlays = (rec.totalPlays||0) + 1;
-        rec.lastPlayedAt = Date.now();
-        const sc = finalScore;
-        if (Number.isFinite(sc)) rec.bestScore = Math.max(rec.bestScore||0, sc);
-        renderMiniExpRecords();
-        saveAll();
-    } catch {}
+    try { destroyMiniRuntime(runtime); } catch {}
+    const gid = session.id;
+    const rec = (miniExpState.records[gid] ||= { id: gid, bestScore: 0, totalPlays: 0, totalExpEarned: 0, lastPlayedAt: 0 });
+    rec.totalPlays = (rec.totalPlays || 0) + 1;
+    rec.lastPlayedAt = Date.now();
+    if (Number.isFinite(finalScore)) rec.bestScore = Math.max(rec.bestScore || 0, finalScore);
     __currentMini = null;
+    __miniSession = null;
     __miniPaused = false;
-    if (miniexpContainer) miniexpContainer.innerHTML = '';
-    if (miniexpStartBtn) miniexpStartBtn.disabled = false;
+    if (miniexpContainer) {
+        miniexpContainer.inert = false;
+        miniexpContainer.replaceChildren();
+    }
+    if (miniexpStartBtn) miniexpStartBtn.disabled = !miniExpState.selected;
     if (miniexpPauseBtn) {
         miniexpPauseBtn.disabled = true;
         updateMiniExpPauseButtonLabel(false);
@@ -22042,6 +22083,8 @@ function quitMiniGame() {
     if (miniexpRestartBtn) miniexpRestartBtn.disabled = true;
     if (miniexpQuitBtn) miniexpQuitBtn.disabled = true;
     resetMiniShortcutState();
+    flushMiniAwardUi();
+    saveAll();
 }
 
 miniexpStartBtn && miniexpStartBtn.addEventListener('click', () => {
@@ -22053,29 +22096,42 @@ miniexpQuitBtn && miniexpQuitBtn.addEventListener('click', quitMiniGame);
 
 miniexpPauseBtn && miniexpPauseBtn.addEventListener('click', () => {
     if (!__currentMini) return;
-    if (!__miniPaused) {
-        __currentMini.stop && __currentMini.stop();
-        __miniPaused = true;
-        updateMiniExpPauseButtonLabel(true);
-    } else {
-        __currentMini.start && __currentMini.start();
-        __miniPaused = false;
-        updateMiniExpPauseButtonLabel(false);
+    __miniPaused = !__miniPaused;
+    if (miniexpContainer) miniexpContainer.inert = __miniPaused;
+    try {
+        if (__miniPaused) {
+            __currentMini.stop?.();
+            flushPendingSave();
+        } else {
+            __currentMini.start?.();
+        }
+    } catch (error) {
+        console.warn('Failed to change MiniExp pause state', error);
+        quitMiniGame();
+        return;
     }
+    updateMiniExpPauseButtonLabel(__miniPaused);
 });
-miniexpRestartBtn && miniexpRestartBtn.addEventListener('click', async () => {
-    if (!miniExpState.selected) return;
+miniexpRestartBtn && miniexpRestartBtn.addEventListener('click', () => {
+    const activeId = __miniSession?.id;
+    if (!__currentMini || !activeId) return;
+    const def = __miniManifest?.find(entry => entry.id === activeId);
     quitMiniGame();
-    setTimeout(() => startSelectedMiniGame(), 50);
+    if (def && miniExpState.selected !== activeId) selectMiniExpGame(def);
+    startSelectedMiniGame(activeId);
 });
 
-// keyboard shortcuts (P pause / R restart) when MiniExp tab active
+// Do not take P/R from text controls or from a game that handled the keys.
 document.addEventListener('keydown', (e) => {
     if (!tabMiniExp || tabMiniExp.style.display === 'none') return;
+    if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229 ||
+        e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const target = e.target;
+    if (target?.isContentEditable || target?.closest?.('input, textarea, select, [role="textbox"]')) return;
     const key = (e.key || '').toLowerCase();
     if (!isMiniShortcutKeyEnabled(key)) return;
-    if (key === 'p') { e.preventDefault(); if (!miniexpPauseBtn?.disabled) miniexpPauseBtn.click(); }
-    if (key === 'r') { e.preventDefault(); if (!miniexpRestartBtn?.disabled) miniexpRestartBtn.click(); }
+    if (key === 'p' && !miniexpPauseBtn?.disabled) { e.preventDefault(); miniexpPauseBtn.click(); }
+    if (key === 'r' && !miniexpRestartBtn?.disabled) { e.preventDefault(); miniexpRestartBtn.click(); }
 });
 
 function updateMiniExpPauseButtonLabel(paused = __miniPaused) {

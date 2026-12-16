@@ -183,7 +183,7 @@
       stageReady: false,
       runningWave: false,
       paused: true,
-      pendingStart: false,
+      destroyed: false,
       loopActive: false,
       raf: 0,
       lastTs: 0,
@@ -250,7 +250,7 @@
       const expValue = Math.floor(state.totalExp);
       const expFormatted = formatInteger(expValue);
       expLabel.textContent = text('hud.exp', () => `獲得EXP ${expFormatted}`, { value: expValue, formatted: expFormatted });
-      startWaveBtn.disabled = !state.stageReady || state.runningWave || state.baseHp <= 0 || state.wave >= config.maxWaves;
+      startWaveBtn.disabled = state.paused || !state.stageReady || state.runningWave || state.baseHp <= 0 || state.wave >= config.maxWaves;
     }
 
     function applyLocale(){
@@ -493,7 +493,7 @@
     }
 
     function beginWave(){
-      if (!state.stageReady || state.runningWave || state.baseHp <= 0) return;
+      if (state.paused || !state.stageReady || state.runningWave || state.baseHp <= 0 || state.wave >= config.maxWaves) return;
       if (!state.pathSegments.length){
         setStatus('status.noPath', '経路を構成できませんでした');
         return;
@@ -503,7 +503,7 @@
       state.spawnQueue = Array.from({ length: enemyCount }, () => createEnemy());
       state.spawnTimer = 0.6;
       state.runningWave = true;
-      state.paused = false;
+      startAnimation();
       disableHostShortcuts();
       const waveFormatted = formatInteger(state.wave);
       setStatus('status.waveStarted', () => `Wave ${waveFormatted} が始まりました！`, { wave: state.wave, waveFormatted });
@@ -565,6 +565,7 @@
       state.runningWave = false;
       state.spawnQueue = [];
       state.enemies.length = 0;
+      stopAnimation();
       enableHostShortcuts();
       if (result === 'defeat'){
         setStatus('status.coreDestroyed', 'コアが破壊されました…ウェーブ失敗');
@@ -621,6 +622,7 @@
       let best = null;
       let bestProgress = -Infinity;
       for (const enemy of state.enemies){
+        if (enemy.hp <= 0) continue;
         const dx = enemy.x - tower.x;
         const dy = enemy.y - tower.y;
         if (dx * dx + dy * dy > tower.range * tower.range) continue;
@@ -734,6 +736,7 @@
       }
       updateEffects(dt);
       draw();
+      if (!state.runningWave && !state.effects.length) stopAnimation();
     }
 
     function loop(ts){
@@ -743,7 +746,7 @@
       const dt = Math.min(0.2, now - state.lastTs);
       state.lastTs = now;
       step(dt);
-      state.raf = requestAnimationFrame(loop);
+      if (state.loopActive) state.raf = requestAnimationFrame(loop);
     }
 
     function startAnimation(){
@@ -767,6 +770,7 @@
       }
       setStatus('status.generatingStage', 'ステージ生成中…');
       dungeonApi.generateStage({ type: 'mixed', tilesX: 44, tilesY: 32, tileSize: 20 }).then((generated) => {
+        if (state.destroyed) return;
         state.stage = generated;
         state.tileSize = generated.tileSize;
         state.background = dungeonApi.renderStage(generated, { tileSize: generated.tileSize, showGrid: false });
@@ -778,16 +782,12 @@
           return;
         }
         state.stageReady = true;
-        state.paused = false;
         setStatus('status.ready', '砲塔を配置してウェーブ開始を押してください');
         updateHud();
         draw();
-        if (state.pendingStart){
-          state.pendingStart = false;
-          state.paused = false;
-        }
-        startAnimation();
+
       }).catch(() => {
+        if (state.destroyed) return;
         setStatus('status.stageGenerationFailed', 'ステージ生成に失敗しました');
       });
     }
@@ -806,7 +806,7 @@
     }
 
     function handlePointerMove(event){
-      if (!state.stageReady) return;
+      if (state.paused || !state.stageReady) return;
       const tile = pointerToTile(event);
       hoverTile = tile;
       hoverValid = tile ? isTileBuildable(tile) : false;
@@ -820,7 +820,7 @@
     }
 
     function handlePointerClick(event){
-      if (!state.stageReady) return;
+      if (state.paused || !state.stageReady || state.baseHp <= 0 || (!state.runningWave && state.wave >= config.maxWaves)) return;
       const tile = pointerToTile(event);
       if (!tile) return;
       const tower = state.towers.find(t => t.tileX === tile.x && t.tileY === tile.y);
@@ -849,23 +849,24 @@
     prepareStage();
 
     function start(){
-      if (!state.stageReady){
-        state.pendingStart = true;
-        return;
-      }
       state.paused = false;
-      if (state.runningWave) disableHostShortcuts();
-      startAnimation();
+      if (state.runningWave){
+        disableHostShortcuts();
+        startAnimation();
+      }
+      updateHud();
     }
 
     function stop(){
       state.paused = true;
+      stopAnimation();
       enableHostShortcuts();
+      updateHud();
     }
 
     function destroy(){
+      state.destroyed = true;
       stop();
-      stopAnimation();
       canvas.removeEventListener('mousemove', handlePointerMove);
       canvas.removeEventListener('mouseleave', handlePointerLeave);
       canvas.removeEventListener('click', handlePointerClick);

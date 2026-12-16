@@ -548,7 +548,6 @@
       const [a, b] = minors;
       const lowerA = a.piece.toLowerCase();
       const lowerB = b.piece.toLowerCase();
-      if (lowerA === 'n' && lowerB === 'n') return true;
       if (lowerA === 'b' && lowerB === 'b' && a.squareColor === b.squareColor) return true;
     }
     return false;
@@ -620,6 +619,7 @@
     let board = createInitialBoard();
     let turn = 'w';
     let running = false;
+    let ended = false;
     let selected = null;
     let legalMoves = [];
     let lastMove = null;
@@ -638,7 +638,9 @@
     }
 
     function updateInfo(){
-      if (!running){
+      if (ended){
+        turnLine.textContent = translateText('selection.miniexp.games.chess.status.ended', '対局終了');
+      } else if (!running){
         const stoppedText = translateText('selection.miniexp.games.chess.status.stopped', '停止中');
         turnLine.innerHTML = `<strong>${escapeHtml(stoppedText)}</strong>`;
       } else {
@@ -764,7 +766,7 @@
           awardXp(DRAW_EXP, { reason: 'draw' });
           setMessage({ key: 'selection.miniexp.games.chess.messages.stalemate', fallback: 'ステイルメイト。引き分けです。' });
         }
-        running = false;
+        ended = true;
         resetSelection();
         updateInfo();
         return true;
@@ -772,7 +774,7 @@
       if (halfMoveClock >= 100 || totalMoves >= 200 || insufficientMaterial(board)){
         awardXp(DRAW_EXP, { reason: 'draw' });
         setMessage({ key: 'selection.miniexp.games.chess.messages.draw', fallback: '引き分け扱いになりました。' });
-        running = false;
+        ended = true;
         updateInfo();
         return true;
       }
@@ -837,7 +839,7 @@
     }
 
     function handleClick(ev){
-      if (!running || turn !== 'w') return;
+      if (!running || ended || turn !== 'w') return;
       const rect = canvas.getBoundingClientRect();
       const scaleX = canvas.width / rect.width;
       const scaleY = canvas.height / rect.height;
@@ -882,6 +884,7 @@
         clearTimeout(aiTimer);
         aiTimer = null;
       }
+      ended = false;
       board = createInitialBoard();
       turn = 'w';
       lastMove = null;
@@ -901,10 +904,11 @@
 
     function start(){
       if (running) return;
-      resetGameState();
       running = true;
       canvas.addEventListener('click', handleClick);
       resetBtn.addEventListener('click', handleResetClick);
+      if (!ended && turn === 'b') startAiTurn();
+      drawBoard();
       updateInfo();
     }
 

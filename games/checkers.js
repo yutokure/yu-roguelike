@@ -422,8 +422,8 @@
       const cell = boardSize / SIZE;
       const offsetX = (canvas.width - boardSize) / 2;
       const offsetY = 40;
-      const x = Math.floor((e.clientX - rect.left - offsetX) / cell);
-      const y = Math.floor((e.clientY - rect.top - offsetY) / cell);
+      const x = Math.floor(((e.clientX - rect.left) * canvas.width / (rect.width || canvas.width) - offsetX) / cell);
+      const y = Math.floor(((e.clientY - rect.top) * canvas.height / (rect.height || canvas.height) - offsetY) / cell);
       if (!inBounds(x, y)) return null;
       return { x, y };
     }
@@ -462,14 +462,14 @@
       }
     }
 
-    function checkForEnd(){
+    function checkForEnd(nextTurn){
       const playerPieces = countPieces(board, PLAYER);
       const aiPieces = countPieces(board, AI);
-      if (playerPieces === 0 || getAllMoves(PLAYER, board).length === 0){
+      if (playerPieces === 0 || (nextTurn === PLAYER && getAllMoves(PLAYER, board).length === 0)){
         finishGame({ key: 'minigame.checkers.overlay.result.loss', fallback: '敗北...' });
         return true;
       }
-      if (aiPieces === 0 || getAllMoves(AI, board).length === 0){
+      if (aiPieces === 0 || (nextTurn === AI && getAllMoves(AI, board).length === 0)){
         finishGame({ key: 'minigame.checkers.overlay.result.win', fallback: '勝利！' });
         awardXp(WIN_EXP[difficulty] || 160, { type: 'win' });
         return true;
@@ -524,7 +524,7 @@
       applyMove(move, AI, false);
       turn = PLAYER;
       legalMoves = getAllMoves(PLAYER, board);
-      checkForEnd();
+      checkForEnd(PLAYER);
       drawBoard();
     }
 
@@ -539,7 +539,7 @@
         selected = null;
         availableMoves = [];
         legalMoves = [];
-        if (!checkForEnd()){
+        if (!checkForEnd(AI)){
           turn = AI;
           drawBoard();
           scheduleAiTurn(difficulty === 'HARD' ? 320 : 180);
@@ -584,7 +584,9 @@
     function start(){
       if (running) return;
       running = true;
-      setupBoard();
+      if (ended) enableHostRestart();
+      else disableHostRestart();
+      if (!ended && turn === AI) scheduleAiTurn(200);
       drawBoard();
       attachLocaleListener();
       canvas.addEventListener('click', handleClick);
@@ -626,6 +628,7 @@
       return playerMen + playerKings * 2;
     }
 
+    setupBoard();
     return { start, stop, destroy, getScore };
   }
 

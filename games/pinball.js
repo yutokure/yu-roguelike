@@ -140,6 +140,7 @@
     canvas.width = W; canvas.height = H;
     canvas.style.width = 'min(100%, 600px)';
     canvas.style.maxWidth = '100%';
+    canvas.style.touchAction = 'none';
     canvas.style.background = '#0b1020';
     canvas.style.borderRadius = '18px';
     canvas.style.boxShadow = '0 18px 36px rgba(15, 23, 42, 0.45)';
@@ -158,13 +159,13 @@
       drainWidth: 120
     };
 
+    const shortcuts = opts?.shortcuts;
     let lives = 3;
     let totalXp = 0;
     let bonusChain = 1;
     let score = 0;
     let running = false;
     let rafId = 0;
-    let paused = false;
     let mission = null;
     let missionTimer = 0;
     let lastMissionId = null;
@@ -180,12 +181,13 @@
     const friction = 0.995;
 
     const ball = {
-      x: W - 110,
+      x: W - 90,
       y: table.bottom - 30,
       vx: 0,
       vy: 0,
       r: 10,
       held: true,
+      launching: false,
       plungerPower: 0
     };
 
@@ -512,15 +514,15 @@
 
     function resetRollovers(){
       rollovers.forEach(r => r.hit = false);
-      bonusChain = 1;
     }
 
     function resetBall(drained){
-      ball.x = W - 110;
+      ball.x = plunger.x + 10;
       ball.y = table.bottom - 30;
       ball.vx = 0;
       ball.vy = 0;
       ball.held = true;
+      ball.launching = false;
       ball.plungerPower = 0;
       skillShotTimer = 0;
       skillShotReady = true;
@@ -650,28 +652,38 @@
       target.cooldown = Math.max(0, (target.cooldown || 0) - dtStep);
     }
 
-    function collideSlingshot(s, dtStep){
-      const ax = s.ax, ay = s.ay;
-      const bx = s.bx, by = s.by;
+    // Reflect only on approach, after separating the ball from the segment.
+    // Otherwise sustained overlap can count as another hit every cooldown.
+    function bounceOffSegment(ax, ay, bx, by, radius){
       const dx = bx - ax;
       const dy = by - ay;
-      const len2 = dx*dx + dy*dy;
-      if (len2 === 0) return;
-      const t = Math.max(0, Math.min(1, ((ball.x-ax)*dx + (ball.y-ay)*dy) / len2));
-      const px = ax + dx * t;
-      const py = ay + dy * t;
-      const dist = Math.hypot(ball.x - px, ball.y - py);
-      if (dist < ball.r + 8){
-        const nx = (py - ay);
-        const ny = -(px - ax);
-        const nl = Math.hypot(nx, ny) || 1;
-        const ux = nx / nl;
-        const uy = ny / nl;
-        reflectVelocity(ux, uy);
-        ball.vx += ux * s.power;
-        ball.vy += uy * s.power;
-        addSparks(px, py, '#f1f5f9');
-        if (s.xp && (!s.cooldown || s.cooldown <= 0)){
+      const lengthSquared = dx * dx + dy * dy;
+      if (!lengthSquared) return null;
+      const t = Math.max(0, Math.min(1, ((ball.x - ax) * dx + (ball.y - ay) * dy) / lengthSquared));
+      const x = ax + dx * t;
+      const y = ay + dy * t;
+      const offsetX = ball.x - x;
+      const offsetY = ball.y - y;
+      const distance = Math.hypot(offsetX, offsetY);
+      const contactDistance = ball.r + radius;
+      if (distance >= contactDistance) return null;
+      const length = Math.sqrt(lengthSquared);
+      const nx = distance ? offsetX / distance : dy / length;
+      const ny = distance ? offsetY / distance : -dx / length;
+      ball.x = x + nx * (contactDistance + 0.05);
+      ball.y = y + ny * (contactDistance + 0.05);
+      if (ball.vx * nx + ball.vy * ny >= 0) return null;
+      reflectVelocity(nx, ny);
+      return { x, y, nx, ny };
+    }
+
+    function collideSlingshot(s, dtStep){
+      const contact = bounceOffSegment(s.ax, s.ay, s.bx, s.by, 8);
+      if (contact){
+        ball.vx += contact.nx * s.power;
+        ball.vy += contact.ny * s.power;
+        addSparks(contact.x, contact.y, '#f1f5f9');
+        if (s.xp && s.cooldown <= 0){
           const gain = Math.round(s.xp * bonusChain);
           award(gain, { type: 'sling', baseXp: s.xp, chain: bonusChain });
           score += gain * 6;
@@ -680,9 +692,7 @@
           onMissionEvent('sling');
         }
       }
-      if (s.cooldown !== undefined && s.cooldown > 0){
-        s.cooldown = Math.max(0, s.cooldown - dtStep);
-      }
+      s.cooldown = Math.max(0, s.cooldown - dtStep);
     }
 
     function collideFlipper(f, dtStep){
@@ -690,32 +700,20 @@
       const ay = f.pivotY;
       const bx = ax + Math.cos(f.angle) * f.length;
       const by = ay + Math.sin(f.angle) * f.length;
-      const dx = bx - ax;
-      const dy = by - ay;
-      const len2 = dx*dx + dy*dy;
-      if (len2 === 0) return;
-      const t = Math.max(0, Math.min(1, ((ball.x-ax)*dx + (ball.y-ay)*dy) / len2));
-      const px = ax + dx * t;
-      const py = ay + dy * t;
-      const dist = Math.hypot(ball.x - px, ball.y - py);
-      if (dist < ball.r + f.thickness/2){
-        const nx = (py - ay);
-        const ny = -(px - ax);
-        const nl = Math.hypot(nx, ny) || 1;
-        const ux = nx / nl;
-        const uy = ny / nl;
-        reflectVelocity(ux, uy);
-        const strength = f.pressing ? 12 : 4;
-        ball.vx += ux * strength;
-        ball.vy += uy * strength;
-        if (ball.vy > -2) ball.vy = -2;
-        addSparks(px, py, '#facc15');
+      const contact = bounceOffSegment(ax, ay, bx, by, f.thickness / 2);
+      if (contact){
+        addSparks(contact.x, contact.y, '#facc15');
         if (f.pressing){
+          ball.vx += contact.nx * 12;
+          ball.vy = Math.min(ball.vy + contact.ny * 12, -2);
           score += 5;
-        }
-        if (f.lastHit <= 0){
-          award(2, { type: 'flipper' });
-          f.lastHit = 10;
+          if (f.lastHit <= 0){
+            award(2, { type: 'flipper' });
+            f.lastHit = 10;
+          }
+        } else {
+          ball.vx *= 0.82;
+          ball.vy *= 0.82;
         }
       }
       f.lastHit = Math.max(0, f.lastHit - dtStep);
@@ -887,7 +885,7 @@
 
       // plunger lane divider
       ctx.fillStyle = '#1f2937';
-      ctx.fillRect(plunger.x - 10, table.top, 6, table.bottom - table.top);
+      ctx.fillRect(plunger.x - 10, table.top + 40, 6, table.bottom - table.top - 40);
 
       // ball
       ctx.fillStyle = '#f8fafc';
@@ -970,6 +968,18 @@
         return;
       }
 
+      if (ball.launching){
+        // Keep the ball inside the right-hand chute until it reaches the
+        // opening above the slingshot, then feed it left onto the table.
+        ball.y += ball.vy * dt;
+        if (ball.y <= table.top + ball.r){
+          ball.y = table.top + ball.r;
+          ball.launching = false;
+          ball.vy = 2;
+        }
+        return;
+      }
+
       let remaining = dt;
       const maxStep = 0.5;
       while (remaining > 0){
@@ -991,7 +1001,7 @@
           ball.x = table.left + ball.r;
           ball.vx = Math.abs(ball.vx) * 0.9;
         }
-        if (ball.x > table.right - ball.r - plunger.width){
+        if (ball.x > table.right - ball.r - (ball.y < table.top + 40 ? 0 : plunger.width)){
           if (ball.x > plunger.x - ball.r){
             ball.x = plunger.x - ball.r;
             ball.vx = -Math.abs(ball.vx) * 0.92;
@@ -1063,26 +1073,25 @@
       lastTime = time;
 
       updateFlippers(dt);
-      if (!paused){
-        integrate(dt);
-        updateSparks();
-        if (mission){
-          missionTimer = Math.max(0, missionTimer - dt);
-          if (missionTimer === 0){
-            failMission();
-          }
+      stepPlunger(dt);
+      integrate(dt);
+      updateSparks();
+      if (mission){
+        missionTimer = Math.max(0, missionTimer - dt);
+        if (missionTimer === 0){
+          failMission();
         }
-        if (comboTimer > 0){
-          comboTimer = Math.max(0, comboTimer - dt);
-          if (comboTimer === 0){
-            comboCount = 0;
-          }
+      }
+      if (comboTimer > 0){
+        comboTimer = Math.max(0, comboTimer - dt);
+        if (comboTimer === 0){
+          comboCount = 0;
         }
-        if (skillShotTimer > 0){
-          skillShotTimer = Math.max(0, skillShotTimer - dt);
-          if (skillShotTimer === 0){
-            skillShotReady = false;
-          }
+      }
+      if (skillShotTimer > 0){
+        skillShotTimer = Math.max(0, skillShotTimer - dt);
+        if (skillShotTimer === 0){
+          skillShotReady = false;
         }
       }
       updateStatus();
@@ -1093,25 +1102,28 @@
     function start(){
       if (!running){
         running = true;
-        paused = false;
+        shortcuts?.disableKey('r');
         lastTime = performance.now();
         rafId = requestAnimationFrame(frame);
-        requestAnimationFrame(externalStep);
-        window.addEventListener('keydown', onKeyDown);
+          window.addEventListener('keydown', onKeyDown);
         window.addEventListener('keyup', onKeyUp);
         canvas.addEventListener('pointerdown', onPointerDown);
         canvas.addEventListener('pointerup', onPointerUp);
+        canvas.addEventListener('pointercancel', clearInput);
       }
     }
 
     function stop(){
       if (running){
         running = false;
+        shortcuts?.enableKey('r');
         cancelAnimationFrame(rafId);
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('keyup', onKeyUp);
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('pointerup', onPointerUp);
+        canvas.removeEventListener('pointercancel', clearInput);
+        clearInput();
       }
     }
 
@@ -1138,9 +1150,11 @@
     function launchBall(){
       if (ball.held){
         ball.held = false;
+        ball.launching = true;
+        ball.x = plunger.x + 10;
         const power = Math.max(12, Math.min(24, 12 + ball.plungerPower * 0.25));
         ball.vy = -power;
-        ball.vx = -3;
+        ball.vx = -power * 0.58;
         addSparks(ball.x, ball.y, '#38bdf8');
         ball.plungerPower = 0;
         skillShotTimer = 240;
@@ -1173,6 +1187,7 @@
         case 'r':
         case 'R':
           e.preventDefault();
+          clearInput();
           fullReset();
           break;
       }
@@ -1206,8 +1221,9 @@
 
     function onPointerDown(ev){
       const rect = canvas.getBoundingClientRect();
-      const x = ev.clientX - rect.left;
-      const y = ev.clientY - rect.top;
+      canvas.setPointerCapture?.(ev.pointerId);
+      const x = (ev.clientX - rect.left - canvas.clientLeft) * W / canvas.clientWidth;
+      const y = (ev.clientY - rect.top - canvas.clientTop) * H / canvas.clientHeight;
       if (x > plunger.x - 40 && y > table.bottom - 160){
         plungerPulling = true;
       } else if (x < W/2){
@@ -1221,27 +1237,24 @@
       if (plungerPulling){
         launchBall();
       }
+      clearInput();
+    }
+
+    function clearInput(){
       plungerPulling = false;
       flippers[0].pressing = false;
       flippers[1].pressing = false;
     }
 
-    function stepPlunger(){
+    function stepPlunger(dt){
       if (ball.held && plungerPulling){
-        ball.plungerPower = Math.min(plunger.pullMax, ball.plungerPower + 1.6);
+        ball.plungerPower = Math.min(plunger.pullMax, ball.plungerPower + 1.6 * dt);
         ball.y = Math.min(plunger.bottom - ball.r - 6, table.bottom - 30 + ball.plungerPower * 0.4);
       } else if (ball.held) {
-        ball.plungerPower = Math.max(0, ball.plungerPower - 1.2);
+        ball.plungerPower = Math.max(0, ball.plungerPower - 1.2 * dt);
       }
     }
 
-    function externalStep(){
-      if (!running) return;
-      stepPlunger();
-      requestAnimationFrame(externalStep);
-    }
-
-    externalStep();
     drawTable();
 
     return { start, stop, destroy, getScore: () => score };

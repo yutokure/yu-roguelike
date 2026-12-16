@@ -3635,7 +3635,7 @@
     }
 
     function syncControlsWithMode(){
-      const mode = MODE_CONFIGS.find(m => m.id === state.modeId) || MODE_CONFIGS[0];
+      const mode = MODE_CONFIGS.find(m => m.id === modeSelect.value) || MODE_CONFIGS[0];
       const sizeDisabled = !mode.allowSizeChange;
       widthInput.disabled = sizeDisabled;
       heightInput.disabled = sizeDisabled;
@@ -3647,6 +3647,7 @@
         victorySelect.value = 'least';
       }
       victorySelect.disabled = mode.id === 'least';
+      if (state.matchStarted) return;
       if (mode.id === 'sandbox'){
         setStatusDescription(
           'miniexp.games.exothello.status.sandboxHint',
@@ -3666,7 +3667,8 @@
       }
     }
 
-    function updateSettingsFromControls(){
+    function updateSettingsFromControls(force = false){
+      if (force !== true && state.matchStarted) return;
       state.modeId = modeSelect.value;
       state.settings.width = parseInt(widthInput.value, 10) || 8;
       state.settings.height = parseInt(heightInput.value, 10) || 8;
@@ -3950,9 +3952,9 @@
         };
         const difficultyBonus = difficultyXpMap[state.difficulty] ?? 1;
         const victoryBonus = state.victory === 'least' ? 1.5 : 1;
-        if (playerWins){
+        if (!state.isSandbox && playerWins){
           awardXp(Math.floor(baseXp * difficultyBonus * victoryBonus), { reason: 'win', gameId: 'exothello', mode: state.modeId });
-        } else if (isDraw){
+        } else if (!state.isSandbox && isDraw){
           awardXp(Math.floor(baseXp * 0.3), { reason: 'draw', gameId: 'exothello', mode: state.modeId });
         }
         resetButton.disabled = false;
@@ -4004,7 +4006,7 @@
 
     async function startGame(){
       if (destroyed) return;
-      updateSettingsFromControls();
+      updateSettingsFromControls(true);
       const mode = MODE_CONFIGS.find(m => m.id === state.modeId) || MODE_CONFIGS[0];
       state.running = false;
       state.matchStarted = false;

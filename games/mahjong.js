@@ -288,11 +288,11 @@
       if (isPinfu(analysis, pairIdx, seatWindIdx, roundWindIdx)){
         han += 1; pushYaku(yaku, 'pinfu', 'Pinfu');
       }
+      if (han === 0) return null; // Dora does not count as a yaku.
       const doraCount = countDora(indices, doraTiles);
       if (doraCount > 0){
         for(let i=0;i<doraCount;i++){ han += 1; pushYaku(yaku, 'dora', 'Dora'); }
       }
-      if (han === 0) return null; // no yaku => cannot win
 
       let fu = 20;
       let fuReason = [];
@@ -681,6 +681,32 @@
     let currentTurn = 0;
     let phase = 'idle';
     let running = false;
+    let started = false;
+    let timer = null;
+    let pending = null;
+
+    function schedule(fn, delay){
+      clearTimeout(timer);
+      pending = { fn, delay };
+      armPending();
+    }
+
+    function armPending(){
+      if (!running || !pending || timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        const task = pending;
+        pending = null;
+        if (running && task) task.fn();
+      }, pending.delay);
+    }
+
+    function clearActions(){
+      for (const button of [btnTsumo, btnRon, btnRiichi, btnCancel]){
+        button.disabled = true;
+        button.onclick = null;
+      }
+    }
     let riichiSticks = 0;
     let roundNumber = 1;
     let roundEnded = false;
@@ -801,7 +827,7 @@
         btn.addEventListener('mouseenter', ()=>{ if(!btn.disabled) btn.style.background = 'rgba(59,130,246,0.35)'; });
         btn.addEventListener('mouseleave', ()=>{ btn.style.background = 'rgba(30,41,59,0.6)'; });
         btn.addEventListener('click', ()=>{
-          if (phase !== 'player_discard') return;
+          if (!running || phase !== 'player_discard') return;
           performPlayerDiscard(code);
         });
         playerHandRow.appendChild(btn);
@@ -865,6 +891,7 @@
       wall = createWall();
       doraIndicators = [wall.pop()];
       doraTiles = doraIndicators.map(ind => TILE_TO_INDEX[nextDora(baseOf(ind))]);
+      clearActions();
       forcedDiscardIndex = null;
       dealTiles();
       currentTurn = dealerIndex;
@@ -884,9 +911,9 @@
       });
       updateUI();
       if (currentTurn === 0){
-        schedulePlayerDraw();
+        evaluatePlayerState(); // The dealer already has the first draw.
       } else {
-        setTimeout(aiTurn, 600);
+        schedule(aiTurn, 600);
       }
     }
 
@@ -901,7 +928,9 @@
       for(let p=0;p<4;p++){
         players[(dealerIndex + p) % 4].hand.push(wall.pop());
       }
-      players[dealerIndex].hand.push(wall.pop());
+      const firstDraw = wall.pop();
+      players[dealerIndex].hand.push(firstDraw);
+      players[dealerIndex].lastDraw = firstDraw;
       players.forEach(p => sortHand(p.hand));
     }
 
@@ -913,16 +942,15 @@
         const nextNum = num === 9 ? 1 : num + 1;
         return suit + nextNum;
       }
-      const honorCycle = ['z1','z2','z3','z4','z5','z6','z7'];
+      const honorCycle = idx < 31 ? ['z1','z2','z3','z4'] : ['z5','z6','z7'];
       const pos = honorCycle.indexOf(base);
       return honorCycle[(pos + 1) % honorCycle.length];
     }
 
     function schedulePlayerDraw(){
       phase = 'player_draw';
-      setTimeout(()=>{
-        drawTileFor(0);
-        evaluatePlayerState();
+      schedule(() => {
+        if (drawTileFor(0)) evaluatePlayerState();
       }, 300);
     }
 
@@ -934,6 +962,7 @@
       const tile = wall.pop();
       players[idx].hand.push(tile);
       players[idx].lastDraw = tile;
+      if (!players[idx].riichi) players[idx].furiten = false;
       sortHand(players[idx].hand);
       infoRemaining.textContent = formatNumber(wall.length);
       if (idx === 0){
@@ -944,6 +973,7 @@
     }
 
     function evaluatePlayerState(){
+      clearActions();
       const player = players[0];
       const tiles = player.hand.slice();
       const result = evaluateHand(tiles, {
@@ -956,7 +986,7 @@
       });
       btnTsumo.disabled = !result;
       btnTsumo.onclick = ()=>{
-        if (!result) return;
+        if (!running || phase !== 'player_discard' || !result) return;
         handleWin(0, null, result, true);
       };
 
@@ -974,7 +1004,7 @@
       const canRiichi = !player.riichi && player.score >= 1000 && waits.length > 0;
       btnRiichi.disabled = !(canRiichi);
       btnRiichi.onclick = ()=>{
-        if (player.riichi) return;
+        if (!running || phase !== 'player_discard' || player.riichi) return;
         if (waits.length === 0) return;
         if (player.score < 1000){
           logLocalized('log.riichiInsufficient', 'Not enough points to declare riichi');
@@ -1002,6 +1032,7 @@
       const player = players[0];
       const idx = player.hand.indexOf(tileCode);
       if (idx === -1) return;
+      clearActions();
       const [removed] = player.hand.splice(idx,1);
       player.discards.push(removed);
       const discarded = tileDisplay(baseOf(removed));
@@ -1010,60 +1041,61 @@
       renderDiscards();
       phase = 'after_player_discard';
       forcedDiscardIndex = null;
-      checkRonOnDiscard(0, removed, ()=>{
-        advanceTurn();
-      });
+      checkRonOnDiscard(0, removed);
     }
 
-    function checkRonOnDiscard(discarderIdx, tileCode, callback){
+    function checkRonOnDiscard(discarderIdx, tileCode){
       const base = baseOf(tileCode);
-      let claimed = false;
-      let winnerIdx = null;
-      let winResult = null;
-      const tileIdx = TILE_TO_INDEX[base];
-      const checkOrder = [1,2,3,0].map(offset => (discarderIdx + offset) % 4).filter(idx=>idx !== discarderIdx);
-      function processNext(){
-        if (!checkOrder.length){
-          if (!claimed) callback();
+      function checkNext(offset){
+        for (; offset < players.length; offset++){
+          const idx = (discarderIdx + offset) % players.length;
+          const player = players[idx];
+          if (player.furiten) continue;
+          const result = evaluateHand([...player.hand, tileCode], {
+            riichi: player.riichi,
+            tsumo: false,
+            seatWindIdx: seatWindIndex(idx),
+            roundWindIdx,
+            doraTiles,
+            isDealer: dealerIndex === idx
+          });
+          if (!result) continue;
+          const waits = listWaitTiles(player.hand);
+          if (player.discards.some(tile => waits.includes(TILE_TO_INDEX[baseOf(tile)]))) continue;
+
+          const claim = () => {
+            const tileName = tileDisplay(base);
+            logLocalized('log.ronWin', () => `${player.name} won by ron with ${tileName}!`, { player: player.name, tile: tileName });
+            handleWin(idx, discarderIdx, result, false);
+          };
+          if (idx !== 0){ claim(); return; }
+          const resumeAt = offset + 1;
+          phase = 'player_ron';
+          btnRon.disabled = false;
+          btnCancel.disabled = false;
+          btnRon.onclick = () => {
+            if (!running || phase !== 'player_ron') return;
+            claim();
+          };
+          btnCancel.onclick = () => {
+            if (!running || phase !== 'player_ron') return;
+            phase = 'draw';
+            clearActions();
+            player.furiten = true;
+            checkNext(resumeAt);
+          };
           return;
         }
-        const idx = checkOrder.shift();
-        const player = players[idx];
-        const hand = player.hand.slice();
-        hand.push(`${base}-${(Math.random()*4)|0}`);
-        const result = evaluateHand(hand, {
-          riichi: player.riichi,
-          tsumo: false,
-          seatWindIdx: seatWindIndex(idx),
-          roundWindIdx,
-          doraTiles,
-          isDealer: dealerIndex === idx
-        });
-        if (result){
-          claimed = true;
-          winnerIdx = idx;
-          winResult = result;
-          const tileName = tileDisplay(base);
-          logLocalized('log.ronWin', () => `${player.name} won by ron with ${tileName}!`, {
-            player: player.name,
-            tile: tileName
-          });
-          awardXp(idx === 0 ? 200 : 100, { type: 'ron', reason: text('rewards.ronWin', 'Ron win') });
-          handleWin(idx, discarderIdx, result, false);
-        } else {
-          processNext();
-        }
+        advanceTurn();
       }
-      processNext();
-      if (!claimed){
-        callback();
-      }
+      checkNext(1);
     }
 
     function handleWin(winnerIdx, discarderIdx, result, tsumo){
       if (roundEnded) return;
       roundEnded = true;
       phase = 'round_end';
+      clearActions();
       const winner = players[winnerIdx];
       const description = describePoints(result, winnerIdx === dealerIndex, tsumo);
       logLocalized('log.handWin', () => `${winner.name} wins! ${result.han} han ${result.fu} fu ${description}`, {
@@ -1115,12 +1147,12 @@
         riichiSticks = 0;
       }
       renderScores();
-      awardXp(winnerIdx === 0 ? 400 : 150, tsumo
-        ? { type: 'tsumo', reason: text('rewards.tsumoWin', 'Tsumo win') }
-        : { type: 'ron', reason: text('rewards.ronWin', 'Ron win') });
-      setTimeout(()=>{
-        endGame();
-      }, 2000);
+      if (winnerIdx === 0){
+        awardXp(tsumo ? 400 : 200, tsumo
+          ? { type: 'tsumo', reason: text('rewards.tsumoWin', 'Tsumo win') }
+          : { type: 'ron', reason: text('rewards.ronWin', 'Ron win') });
+      }
+      schedule(endGame, 2000);
     }
 
     function endInDraw(reason){
@@ -1129,6 +1161,7 @@
       logLocalized('log.drawRound', () => `Draw (${reasonText})`, { reason: reasonText });
       phase = 'round_end';
       roundEnded = true;
+      clearActions();
       const tenpaiPlayers = players.filter((p, idx)=>{
         const waits = listWaitTiles(p.hand.slice());
         if (waits.length > 0){
@@ -1158,9 +1191,7 @@
         logLocalized('log.tenpaiSplit', 'Distributed noten payments');
       }
       renderScores();
-      setTimeout(()=>{
-        endGame();
-      }, 2000);
+      schedule(endGame, 2000);
     }
 
     function endGame(){
@@ -1179,14 +1210,15 @@
       if (currentTurn === 0){
         schedulePlayerDraw();
       } else {
-        setTimeout(aiTurn, 600);
+        phase = 'draw';
+        schedule(aiTurn, 600);
       }
     }
 
     function aiTurn(){
-      if (phase === 'round_end' || roundEnded) return;
+      if (!running || phase !== 'draw' || roundEnded || currentTurn === 0) return;
       const player = players[currentTurn];
-      drawTileFor(currentTurn);
+      if (!drawTileFor(currentTurn)) return;
       const tiles = player.hand.slice();
       const result = evaluateHand(tiles, {
         riichi: player.riichi,
@@ -1202,7 +1234,7 @@
         return;
       }
       if (!player.riichi){
-        const waits = listWaitTiles(player.hand.slice(0, player.hand.length-1));
+        const waits = listWaitTiles(player.hand.filter(tile => tile !== player.lastDraw));
         if (waits.length > 0 && player.score >= 1000){
           const willRiichi = diffIdx >= 1 ? Math.random() < (0.25 + diffIdx * 0.15) : false;
           if (willRiichi){
@@ -1226,9 +1258,7 @@
       const discarded = tileDisplay(baseOf(discard));
       logLocalized('log.discardOther', () => `${player.name} discarded ${discarded}`, { player: player.name, tile: discarded });
       renderDiscards();
-      checkRonOnDiscard(currentTurn, discard, ()=>{
-        advanceTurn();
-      });
+      checkRonOnDiscard(currentTurn, discard);
     }
 
     function chooseAiDiscard(player){
@@ -1270,19 +1300,26 @@
     }
 
     function start(){
-      if (running) return;
+      if (running || (started && phase === 'idle')) return;
       running = true;
-      roundNumber = 1;
-      riichiSticks = 0;
-      resetRound();
+      if (!started){
+        started = true;
+        resetRound();
+      } else {
+        armPending();
+      }
     }
 
     function stop(){
       running = false;
+      clearTimeout(timer);
+      timer = null;
     }
 
     function destroy(){
       stop();
+      pending = null;
+      clearActions();
       try { root.removeChild(container); } catch{}
       try { detachLocale && detachLocale(); } catch{}
     }

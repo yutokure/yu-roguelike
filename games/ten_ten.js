@@ -632,14 +632,14 @@
     }
 
     function onDragEnd(ev){
-      if (!dragging) return;
+      if (!dragging || (ev && ev.pointerId !== dragging.pointerId)) return;
       if (ev && ev.preventDefault) ev.preventDefault();
       const { piece, source, pointerId } = dragging;
       try { if (source && source.hasPointerCapture(pointerId)) source.releasePointerCapture(pointerId); } catch {}
       source.style.opacity = '';
       if (dragCanvas && dragCanvas.parentNode) dragCanvas.parentNode.removeChild(dragCanvas);
       dragCanvas = null;
-      const dropHover = hover && hover.piece === piece ? hover : null;
+      const dropHover = ev?.type === 'pointerup' && hover?.piece === piece ? hover : null;
       dragging = null;
       resetHover();
       window.removeEventListener('pointermove', onDragMove);
@@ -670,7 +670,10 @@
       updateHud();
     }
 
+    let paused = false;
+
     function reset(){
+      onDragEnd();
       disableHostRestart();
       board = Array.from({ length: BOARD_SIZE }, () => Array(BOARD_SIZE).fill(null));
       totalLines = 0;
@@ -698,6 +701,7 @@
     }
 
     function onKey(ev){
+      if (paused || ev.defaultPrevented || ev.isComposing) return;
       if (ev.key === 'r' || ev.key === 'R'){
         ev.preventDefault();
         reset();
@@ -710,18 +714,21 @@
     reset();
 
     function start(){
+      paused = false;
+      container.inert = false;
       disableHostRestart();
       drawBoard();
     }
     function stop(opts = {}){
-      if (dragging){
-        onDragEnd({ pointerId: dragging.pointerId || 0, preventDefault(){} });
-      }
+      paused = true;
+      container.inert = true;
+      onDragEnd();
       if (!opts.keepShortcutsDisabled){
         enableHostRestart();
       }
     }
     function destroy(){
+      onDragEnd();
       try { document.removeEventListener('keydown', onKey); } catch {}
       window.removeEventListener('pointermove', onDragMove);
       window.removeEventListener('pointerup', onDragEnd);

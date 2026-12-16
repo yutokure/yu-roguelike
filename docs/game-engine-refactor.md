@@ -31,16 +31,9 @@
 
 `GameEngine` が内部で `currentRunContext` を保持し、呼び出し側の依存を切り替える。
 
-## UI 層通知（EventBus / コールバック）
+## 探索結果の記録と UI
 
-`GameEngine` から UI 層へ通知するため、イベント発行インターフェースを用意する。
-
-- `engine.on(eventName, handler)`：UI 側が購読する。
-- `engine.emit(eventName, payload)`：`GameEngine` がイベントを通知する。
-
-例: `runContextStarted`, `runContextReset`, `runEventTracked`
-
-将来的には共通 `EventBus` に委譲するか、`engine` の `onEvent` コールバックで統一する。
+被ダメージと回復アイテム使用の記録は、ゲーム側の既存のイベント記録入口に集める。GameEngine は探索中の集計を持ち、結果画面には終了時点の集計を渡す。現在の画面には独立したイベント購読が不要なため、汎用のイベントバスは設けない。
 
 ## 移行のチェックポイント
 

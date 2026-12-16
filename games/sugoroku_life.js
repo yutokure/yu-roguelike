@@ -922,6 +922,7 @@
     function advance(steps) {
       if (!steps.length) {
         applySquare(state.position);
+        rollButton.disabled = state.finished;
         return;
       }
       const next = steps.shift();
@@ -931,7 +932,7 @@
     }
 
     function rollDice() {
-      if (state.finished || state.paused) return;
+      if (state.finished || state.paused || rollButton.disabled) return;
       rollButton.disabled = true;
       const roll = Math.floor(Math.random() * 6) + 1;
       state.turn += 1;
@@ -940,17 +941,14 @@
       const dest = Math.min(startPos + roll, boardDefs.length - 1);
       const steps = [];
       for (let i = startPos + 1; i <= dest; i++) steps.push(i);
-      const stepCount = steps.length;
       advance(steps);
-      schedule(() => {
-        rollButton.disabled = state.finished;
-      }, 420 * (stepCount + 1));
     }
 
     rollButton.addEventListener('click', rollDice);
     restartButton.addEventListener('click', resetGame);
 
     function resetGame() {
+      if (state.paused) return;
       stopAllTimers();
       resumeQueue.length = 0;
       state.paused = false;

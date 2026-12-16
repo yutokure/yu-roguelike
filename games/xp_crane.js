@@ -591,10 +591,13 @@
     }
 
     function onKeyDown(e){
+      if (hostPaused) return;
+      if (e.defaultPrevented) return;
       if (ended){
         if (e.key === 'r' || e.key === 'R'){ e.preventDefault(); reset(); start(); }
         return;
       }
+      if (!running) return;
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A'){ keys.left = true; }
       if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D'){ keys.right = true; }
       if (e.key === ' '){ e.preventDefault(); tryStartGrab(); }
@@ -606,26 +609,32 @@
 
     function setPointerTarget(clientX){
       const rect = canvas.getBoundingClientRect();
-      pointerTarget = Math.max(48, Math.min(W-48, clientX - rect.left));
+      pointerTarget = Math.max(48, Math.min(W-48, (clientX - rect.left) * W / rect.width));
       craneTargetX = pointerTarget;
     }
 
     function onPointerDown(e){
+      if (hostPaused) return;
       if (ended){ reset(); start(); }
+      if (!running) return;
       pointerDown = true;
       setPointerTarget(e.clientX);
     }
 
     function onPointerMove(e){
-      if (!pointerDown && cranePhase !== 'idle') return;
+      if (!running || (!pointerDown && cranePhase !== 'idle')) return;
       setPointerTarget(e.clientX);
     }
 
     function onPointerUp(){
-      if (ended) return;
+      if (!running || ended || !pointerDown) return;
+      clearAim();
+      tryStartGrab();
+    }
+
+    function clearAim(){
       pointerDown = false;
       pointerTarget = null;
-      tryStartGrab();
     }
 
     function onTouchStart(e){
@@ -651,20 +660,26 @@
     canvas.addEventListener('touchstart', onTouchStart, { passive:false });
     canvas.addEventListener('touchmove', onTouchMove, { passive:false });
     canvas.addEventListener('touchend', onTouchEnd, { passive:false });
+    canvas.addEventListener('touchcancel', clearAim);
     document.addEventListener('keydown', onKeyDown, { passive:false });
     document.addEventListener('keyup', onKeyUp);
 
+    let hostPaused = false;
+
     function start(){
-      if (running) return;
+      hostPaused = false;
+      if (running || ended) return;
       running = true;
-      ended = false;
       disableHostRestart();
       lastSpawn = 0;
       raf = requestAnimationFrame(loop);
     }
 
     function stop(){
+      hostPaused = true;
       running = false;
+      keys.left = keys.right = false;
+      clearAim();
       cancelAnimationFrame(raf);
     }
 
@@ -676,6 +691,7 @@
       canvas.removeEventListener('touchstart', onTouchStart);
       canvas.removeEventListener('touchmove', onTouchMove);
       canvas.removeEventListener('touchend', onTouchEnd);
+      canvas.removeEventListener('touchcancel', clearAim);
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('keyup', onKeyUp);
       enableHostRestart();

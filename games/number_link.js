@@ -654,6 +654,8 @@
       const last = pair.path[pair.path.length - 1];
       if (idx === last) return;
       if (!isAdjacent(last, idx)) return;
+      const numberInfo = numbersMap.get(idx);
+      if (numberInfo && numberInfo.pairId !== pair.id) return;
       const occupying = occupancy[idx];
       if (occupying >= 0 && occupying !== pair.id){
         return;
@@ -690,12 +692,14 @@
     canvas.addEventListener('pointercancel', handlePointerUp);
 
     resetButton.addEventListener('click', () => {
+      if (!running) return;
       resetPaths();
       if (typeof awardXp === 'function'){
         try { awardXp(0, { reset: true }); } catch {}
       }
     });
     shuffleButton.addEventListener('click', () => {
+      if (!running) return;
       setupPuzzle();
     });
 

@@ -417,6 +417,7 @@
       }
     }
 
+    let running = false;
     for (let row = 0; row < puzzle.size; row += 1){
       for (let col = 0; col < puzzle.size; col += 1){
         const cell = document.createElement('button');
@@ -431,7 +432,7 @@
           cell.appendChild(regionLabelMap.get(key).element);
         }
         cell.addEventListener('click', () => {
-          if (state.completed) return;
+          if (!running || state.completed) return;
           if (state.mode === 'circle'){
             if (!state.circled.has(key)){
               state.circled.add(key);
@@ -449,9 +450,9 @@
       }
     }
 
-    const handleCircleClick = () => setMode('circle');
-    const handleEraseClick = () => setMode('erase');
-    const handleResetClick = () => reset();
+    const handleCircleClick = () => { if (running) setMode('circle'); };
+    const handleEraseClick = () => { if (running) setMode('erase'); };
+    const handleResetClick = () => { if (running) reset(); };
 
     circleBtn.addEventListener('click', handleCircleClick);
     eraseBtn.addEventListener('click', handleEraseClick);
@@ -502,8 +503,8 @@
       }
     }
 
-    function start(){ }
-    function stop(){ }
+    function start(){ running = true; }
+    function stop(){ running = false; }
 
     return { start, stop, destroy };
   }

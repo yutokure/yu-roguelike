@@ -1762,6 +1762,9 @@
     window.addEventListener('keydown', handleKeyDown);
 
     function handleKeyDown(e){
+      if (e.defaultPrevented || e.isComposing) return;
+      const target = e.target;
+      if (target?.isContentEditable || target?.closest?.('input, textarea, select')) return;
       if (e.key === 'Delete') {
         deleteSelection();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {

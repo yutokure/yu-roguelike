@@ -25,10 +25,10 @@
       .sandbox-sugoroku-header h2{margin:0;font-size:22px;font-weight:600;}
       .sandbox-sugoroku-header p{margin:0;color:rgba(226,232,240,0.82);font-size:14px;}
       .sandbox-sugoroku-panels{display:grid;grid-template-columns:1fr;gap:18px;}
-      @media(min-width:1080px){.sandbox-sugoroku-panels{grid-template-columns:minmax(360px,1fr) 320px;}}
-      .sandbox-sugoroku-board{position:relative;width:100%;max-width:${BOARD_WIDTH}px;height:${BOARD_HEIGHT}px;background:radial-gradient(circle at 20% 20%,rgba(56,189,248,0.2),transparent 60%),#0f172a;border-radius:22px;border:1px solid rgba(148,163,184,0.3);box-shadow:inset 0 0 24px rgba(2,6,23,0.9);overflow:hidden;margin:0 auto;}
+      @media(min-width:1080px){.sandbox-sugoroku-panels{grid-template-columns:minmax(min-content,1fr) 320px;}}
+      .sandbox-sugoroku-board{position:relative;width:${BOARD_WIDTH}px;height:${BOARD_HEIGHT}px;background:radial-gradient(circle at 20% 20%,rgba(56,189,248,0.2),transparent 60%),#0f172a;border-radius:22px;border:1px solid rgba(148,163,184,0.3);box-shadow:inset 0 0 24px rgba(2,6,23,0.9);overflow:hidden;margin:0 auto;}
       .sandbox-sugoroku-board svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
-      .sandbox-sugoroku-node{position:absolute;transform:translate(-50%,-50%);width:90px;padding:8px 10px;border-radius:14px;border:2px solid rgba(148,163,184,0.4);background:rgba(15,23,42,0.85);color:#f8fafc;text-align:left;cursor:pointer;transition:transform 0.15s ease,box-shadow 0.2s ease,border-color 0.2s ease;}
+      .sandbox-sugoroku-node{position:absolute;translate:-50% -50%;width:90px;padding:8px 10px;border-radius:14px;border:2px solid rgba(148,163,184,0.4);background:rgba(15,23,42,0.85);color:#f8fafc;text-align:left;cursor:pointer;transition:transform 0.15s ease,box-shadow 0.2s ease,border-color 0.2s ease;}
       .sandbox-sugoroku-node strong{display:block;font-size:14px;margin-bottom:4px;}
       .sandbox-sugoroku-node span{display:block;font-size:12px;color:rgba(226,232,240,0.85);}
       .sandbox-sugoroku-node.selected{box-shadow:0 0 0 3px rgba(96,165,250,0.6);}
@@ -91,6 +91,19 @@
   function sanitizeRatio(value, min, max, fallback){
     if (!Number.isFinite(value)) return fallback;
     return clamp(value, min, max);
+  }
+
+  const MAX_NODE_XP = 10_000;
+  const GOLD_PER_XP = 40;
+
+  function maxEffectValue(type){
+    return type === 'exp' ? MAX_NODE_XP : MAX_NODE_XP * GOLD_PER_XP;
+  }
+
+  function normalizeEffectValue(type, value){
+    const amount = Number(value);
+    if (!Number.isFinite(amount)) return 0;
+    return Math.min(maxEffectValue(type), Math.abs(amount));
   }
 
   function formatNumber(value){
@@ -272,7 +285,7 @@
     }
 
     function getOutgoing(id){
-      return board.edges.filter(edge => edge.from === id);
+      return board.edges.filter(edge => edge.from === id && getNode(edge.to));
     }
 
     function addNodeAt(xRatio, yRatio){
@@ -516,6 +529,7 @@
       });
       typeSelect.addEventListener('change', () => {
         node.effectType = typeSelect.value;
+        node.effectValue = normalizeEffectValue(node.effectType, node.effectValue);
         renderEditorBoard();
         renderPlayBoard();
         refreshInspector();
@@ -530,12 +544,17 @@
         const valueInput = document.createElement('input');
         valueInput.type = 'number';
         valueInput.value = node.effectValue;
+        const max = maxEffectValue(node.effectType);
+        valueInput.min = '0';
+        valueInput.max = String(max);
+        valueField.textContent += `（上限 ${formatNumber(max)}）`;
         valueInput.addEventListener('input', () => {
-          node.effectValue = Number(valueInput.value) || 0;
+          node.effectValue = normalizeEffectValue(node.effectType, valueInput.value);
           renderEditorBoard();
           renderPlayBoard();
           exportBoard();
         });
+        valueInput.addEventListener('change', () => { valueInput.value = node.effectValue; });
         valueField.appendChild(valueInput);
         inspector.appendChild(valueField);
       }
@@ -754,7 +773,7 @@
           {
             const gain = Math.abs(value);
             playState.money += gain;
-            awardXp?.(Math.max(1, Math.round(gain / 40) || 1), { type: 'reward' });
+            awardXp?.(Math.max(1, Math.round(gain / GOLD_PER_XP) || 1), { type: 'reward' });
             logMessage += ` / ${formatNumber(gain)}G獲得`;
           }
           break;
@@ -766,12 +785,16 @@
         case 'exp':
           {
             const expGain = Math.abs(value);
-            awardXp?.(Math.max(1, expGain), { type: 'exp' });
+            if (expGain > 0) awardXp?.(expGain, { type: 'exp' });
             logMessage += ` / ${formatNumber(expGain)}EXP`;
           }
           break;
         case 'jump':
           if (node.jumpTargetId){
+            if (!getNode(node.jumpTargetId)){
+              logMessage += ' / ワープ先がありません';
+              break;
+            }
             if (node.jumpTargetId === node.id){
               logMessage += ' / 自分自身へのジャンプは無視されました';
               break;
@@ -803,8 +826,12 @@
     }
 
     function rollDice(){
-      if (!board.startNodeId || !getNode(board.startNodeId)){
-        alert('開始地点を設定してください');
+      if (!board.startNodeId || !getNode(board.startNodeId) || !getNode(playState.currentNodeId)){
+        alert('開始地点を設定してリセットしてください');
+        return;
+      }
+      if (!getOutgoing(playState.currentNodeId).length){
+        pushLog('進める先がありません。リセットで再スタートできます。');
         return;
       }
       const sides = Math.max(2, Number(board.diceSides) || 6);
@@ -836,7 +863,7 @@
             x: sanitizeRatio(Number(node.x), MIN_RATIO_X, MAX_RATIO_X, 0.5),
             y: sanitizeRatio(Number(node.y), MIN_RATIO_Y, MAX_RATIO_Y, 0.5),
             effectType: EFFECT_TYPES.some(type => type.id === node.effectType) ? node.effectType : 'none',
-            effectValue: Number(node.effectValue) || 0,
+            effectValue: normalizeEffectValue(node.effectType, node.effectValue),
             jumpTargetId: node.jumpTargetId || '',
             message: node.message || '',
             note: node.note || ''
@@ -885,6 +912,12 @@
     refreshAll();
 
     root.appendChild(wrapper);
+
+    return {
+      start(){ wrapper.inert = false; },
+      stop(){ wrapper.inert = true; },
+      destroy(){ wrapper.remove(); }
+    };
 
     function refreshAll(){
       if (playState.currentNodeId && !getNode(playState.currentNodeId)){

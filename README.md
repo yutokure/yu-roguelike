@@ -49,6 +49,8 @@ npm install
 npm test
 ```
 
+通常探索のブラウザ検証は、Playwright と Chromium が利用できる環境で `npm run test:browser` を実行します。システムの Chromium を使う場合は `CHROMIUM_PATH` に実行ファイルを指定できます。テストは一時的なブラウザプロファイルを使い、ソースとデータはローカルから読み込みます。
+
 ## カスタマイズガイド
 - ダンジョン追加：`dungeontypes/` に JSON を作成し、`main.js` の読み込み対象へ追加。
 - 難易度調整：各ダンジョンデータのダメージ倍率や敵設定を編集。
@@ -122,6 +124,8 @@ Using VS Code with Live Server lets you reload the browser automatically when sa
 npm install
 npm test
 ```
+
+With Playwright and Chromium available, run `npm run test:browser` for the main dungeon smoke test. Set `CHROMIUM_PATH` to use a system Chromium executable. The test serves the checkout locally and uses an isolated browser context.
 
 ## Customization Guide
 - Add dungeons: create JSON files in `dungeontypes/` and include them in the loader within `main.js`.

@@ -131,18 +131,16 @@
       canvas.style.display = 'block';
       setup.style.display = 'none';
       resetState();
-      running = true;
-      ended = false;
-      disableHostRestart();
       spawnTile();
-      lastTime = performance.now();
-      raf = requestAnimationFrame(loop);
-      document.addEventListener('keydown', onKeyDown, { passive: false });
-      document.addEventListener('keyup', onKeyUp, { passive: false });
+      start();
     }
 
     function stopGame(opts = {}){
+      panel.inert = true;
       running = false;
+      heldKeys.clear();
+      softDrop = false;
+      moveRepeatTimer = 0;
       if (raf){
         cancelAnimationFrame(raf);
         raf = 0;
@@ -160,8 +158,11 @@
 
     function restart(){
       stopGame();
+      resetState();
+      board = null;
       setup.style.display = 'block';
       canvas.style.display = 'none';
+      panel.inert = false;
     }
 
     function collides(x, y){
@@ -185,6 +186,7 @@
       const startX = Math.floor(N / 2);
       const startY = -1;
       const tile = { x: startX, y: startY, value: randomTile(), displayX: startX, displayY: startY, entered: false };
+      maxTile = Math.max(maxTile, tile.value);
       current = tile;
       fallTimer = 0;
       lockTimer = 0;
@@ -321,6 +323,7 @@
     let moveRepeatTimer = 0;
 
     function onKeyDown(e){
+      if (e.defaultPrevented) return;
       if (e.code === 'KeyR' && ended){
         e.preventDefault();
         restart();
@@ -519,7 +522,10 @@
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.font = `${Math.max(24, Math.floor(W * 0.07))}px system-ui, sans-serif`;
-        ctx.fillText(text('ui.gameOver', 'ゲームオーバー'), W / 2, H / 2 - 20);
+        const result = awarded2048 && N === 4
+          ? text('ui.completed', document.documentElement.lang?.startsWith('ja') ? '2048達成！' : '2048 reached!')
+          : text('ui.gameOver', 'ゲームオーバー');
+        ctx.fillText(result, W / 2, H / 2 - 20);
         ctx.font = `${Math.max(14, Math.floor(W * 0.04))}px system-ui, sans-serif`;
         ctx.fillText(text('ui.restartHint', 'Rキーでリスタート'), W / 2, H / 2 + 20);
         ctx.restore();
@@ -534,7 +540,16 @@
       }
     });
 
-    function start(){ /* waiting for user */ }
+    function start(){
+      panel.inert = false;
+      if (!board || ended || running) return;
+      running = true;
+      disableHostRestart();
+      lastTime = 0;
+      raf = requestAnimationFrame(loop);
+      document.addEventListener('keydown', onKeyDown, { passive: false });
+      document.addEventListener('keyup', onKeyUp, { passive: false });
+    }
 
     return { start, stop: stopGame, destroy, restart, getScore: () => maxTile };
   }

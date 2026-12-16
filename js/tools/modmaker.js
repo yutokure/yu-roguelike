@@ -1839,39 +1839,12 @@ function applyLocalModMakerSnapshot(snapshot) {
     return true;
 }
 
-function exportModMakerSnapshot() {
-    if (typeof global.getModMakerStateSnapshot === 'function') {
-        try {
-            const external = global.getModMakerStateSnapshot();
-            if (external !== undefined && external !== null) {
-                return external;
-            }
-        } catch (err) {
-            console.warn('[ModMakerTool] Failed to export state via global getter:', err);
-        }
-    }
-    return exportLocalModMakerState();
-}
-
-function applyModMakerSnapshotPayload(snapshot) {
-    if (typeof global.applyModMakerStateSnapshot === 'function') {
-        try {
-            global.applyModMakerStateSnapshot(snapshot);
-            return true;
-        } catch (err) {
-            console.warn('[ModMakerTool] Failed to apply state via global setter:', err);
-        }
-    }
-    return applyLocalModMakerSnapshot(snapshot);
-}
-
-
     const api = {
         init: initModMakerTool,
         refreshOutput: refreshModMakerPreview,
         state: modMakerState,
-        getState: () => exportModMakerSnapshot(),
-        setState: (snapshot) => applyModMakerSnapshotPayload(snapshot)
+        getState: exportLocalModMakerState,
+        setState: applyLocalModMakerSnapshot
     };
 
     global.ModMakerTool = api;
@@ -1880,8 +1853,8 @@ function applyModMakerSnapshotPayload(snapshot) {
     }
     if (global.ToolStateRegistry?.register) {
         global.ToolStateRegistry.register('modMaker', {
-            getState: () => exportModMakerSnapshot(),
-            setState: (snapshot) => applyModMakerSnapshotPayload(snapshot),
+            getState: exportLocalModMakerState,
+            setState: applyLocalModMakerSnapshot,
             labelKey: 'tools.sidebar.stateManager.toolNames.modMaker',
             labelFallback: 'Mod作成'
         });

@@ -616,6 +616,9 @@
     if (!Array.isArray(state.prefs.calendar.workdays)) state.prefs.calendar.workdays = [];
     let timer = null;
     let lastSegments = null;
+    let selectedTab = 'digital';
+    let drawnSecond = null;
+    let calendarDayKey = '';
     const initialDate = new Date();
     const calendarState = {
       currentYear: initialDate.getFullYear(),
@@ -780,6 +783,7 @@
         if (radio.checked){
           state.prefs.digitalFormat = mode;
           savePrefs(state.prefs);
+          renderVisible(new Date(), true);
         }
       });
 
@@ -1605,13 +1609,14 @@
       });
       updateXpNoteText();
       calendarSignature = '';
-      updateCalendar(new Date());
+      renderVisible(new Date(), true);
     }
 
     switchTab('digital');
     switchDetailTab(prefs.detailTab);
 
     function switchTab(id){
+      selectedTab = id;
       Object.keys(tabButtons).forEach(key => {
         const active = key === id;
         tabButtons[key].style.background = active ? 'linear-gradient(135deg, #2563eb, #38bdf8)' : 'rgba(255,255,255,0.85)';
@@ -1619,6 +1624,7 @@
         tabButtons[key].style.boxShadow = active ? '0 6px 18px rgba(37,99,235,0.35)' : 'none';
         tabContents[key].style.display = active ? 'flex' : 'none';
       });
+      renderVisible(new Date(), true);
     }
 
     function switchDetailTab(id){
@@ -1631,21 +1637,40 @@
       });
       state.prefs.detailTab = id;
       savePrefs(state.prefs);
+      if (selectedTab === 'detail') renderVisible(new Date(), true);
+    }
+
+    function renderVisible(now, force = false){
+      if (selectedTab === 'digital'){
+        const second = Math.floor(now.getTime() / 1000);
+        if (!force && drawnSecond === second) return;
+        drawnSecond = second;
+        const formatted = formatDigital(now, state.prefs.digitalFormat);
+        if (digitalDateLine.textContent !== formatted.dateLine) digitalDateLine.textContent = formatted.dateLine;
+        if (digitalTimeLine.textContent !== formatted.timeLine) digitalTimeLine.textContent = formatted.timeLine;
+      } else if (selectedTab === 'analog'){
+        drawAnalogClock(ctx, canvasSize, now, state.prefs.analogType);
+      } else {
+        switch (state.prefs.detailTab){
+          case 'overview': updateOverview(now); break;
+          case 'progress': updateProgress(now); break;
+          case 'remain': updateRemaining(now); break;
+          case 'stats': updateStats(now); break;
+          case 'calendar': {
+            const dayKey = formatDateKey(now);
+            if (force || dayKey !== calendarDayKey){
+              calendarDayKey = dayKey;
+              updateCalendar(now);
+            }
+            break;
+          }
+        }
+      }
     }
 
     function update(){
       const now = new Date();
-      const digitalFormatted = formatDigital(now, state.prefs.digitalFormat);
-      if (digitalDateLine.textContent !== digitalFormatted.dateLine) digitalDateLine.textContent = digitalFormatted.dateLine;
-      if (digitalTimeLine.textContent !== digitalFormatted.timeLine) digitalTimeLine.textContent = digitalFormatted.timeLine;
-
-      drawAnalogClock(ctx, canvasSize, now, state.prefs.analogType);
-
-      updateOverview(now);
-      updateProgress(now);
-      updateRemaining(now);
-      updateStats(now);
-      updateCalendar(now);
+      renderVisible(now);
       updateXp(now);
     }
 
@@ -1803,8 +1828,8 @@
         if (segments[key] !== lastSegments[key]){
           const reward = XP_REWARDS[key];
           if (reward){
-            awardXp(reward);
-            gained += reward;
+            const accepted = awardXp(reward);
+            gained += typeof accepted === 'number' ? accepted : reward;
           }
         }
       });

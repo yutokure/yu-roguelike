@@ -456,6 +456,8 @@
     }
 
     function reset(){
+      if (aiTimer !== null) clearTimeout(aiTimer);
+      aiTimer = null;
       disableHostRestart();
       for (const b of boards){
         for (let y=0;y<SUB_SIZE;y++) b.cells[y].fill(EMPTY);
@@ -535,11 +537,20 @@
       }
       turn = AI;
       draw();
-      setTimeout(aiTurn, difficulty === 'HARD' ? 90 : 160);
+      scheduleAi();
+    }
+
+    let aiTimer = null;
+    function scheduleAi(){
+      if (aiTimer !== null) clearTimeout(aiTimer);
+      aiTimer = setTimeout(() => {
+        aiTimer = null;
+        aiTurn();
+      }, difficulty === 'HARD' ? 90 : 160);
     }
 
     function aiTurn(){
-      if (ended || turn !== AI) return;
+      if (!running || ended || turn !== AI) return;
       const mv = chooseAiMove(boards, activeBoard, difficulty);
       if (!mv){
         finish(TEXT.resultDraw);
@@ -560,8 +571,8 @@
 
     function posToMove(e){
       const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
+      const x = (e.clientX - rect.left) * canvas.width / rect.width;
+      const y = (e.clientY - rect.top) * canvas.height / rect.height;
       const boardSize = canvas.width / MACRO_SIZE;
       const cellSize = boardSize / SUB_SIZE;
       const bx = Math.floor(x / boardSize);
@@ -603,8 +614,8 @@
       detachLocale = () => document.removeEventListener('i18n:locale-changed', handler);
     }
 
-    function start(){ if (running) return; running = true; disableHostRestart(); canvas.addEventListener('click', handleClick); canvas.addEventListener('mousemove', handleMove); canvas.addEventListener('mouseleave', handleLeave); window.addEventListener('keydown', handleKey); draw(); if (turn === AI) setTimeout(aiTurn, 200); }
-    function stop(opts = {}){ if (!running) return; running = false; canvas.removeEventListener('click', handleClick); canvas.removeEventListener('mousemove', handleMove); canvas.removeEventListener('mouseleave', handleLeave); window.removeEventListener('keydown', handleKey); if (!opts.keepShortcutsDisabled){ enableHostRestart(); } }
+    function start(){ if (running) return; running = true; disableHostRestart(); canvas.addEventListener('click', handleClick); canvas.addEventListener('mousemove', handleMove); canvas.addEventListener('mouseleave', handleLeave); window.addEventListener('keydown', handleKey); draw(); if (turn === AI && !ended) scheduleAi(); }
+    function stop(opts = {}){ if (!running) return; running = false; if (aiTimer !== null) clearTimeout(aiTimer); aiTimer = null; canvas.removeEventListener('click', handleClick); canvas.removeEventListener('mousemove', handleMove); canvas.removeEventListener('mouseleave', handleLeave); window.removeEventListener('keydown', handleKey); if (!opts.keepShortcutsDisabled){ enableHostRestart(); } }
     function destroy(){ try { stop(); detachLocale && detachLocale(); detachLocale = null; root.removeChild(canvas); } catch {} }
     function getScore(){
       let playerBoards = 0, aiBoards = 0;

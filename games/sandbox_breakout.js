@@ -265,6 +265,7 @@
         btn.style.borderColor = '#facc15';
       }
       btn.addEventListener('click', () => {
+        if (paused || mode !== 'edit') return;
         selectedBlockId = block.id;
         updatePaletteSelection();
       });
@@ -280,6 +281,7 @@
 
     let stage = createEmptyStage(DEFAULT_ROWS, DEFAULT_COLS);
     let mode = 'edit';
+    let paused = false;
     let rafId = 0;
     let pointerDown = false;
     let eraseMode = false;
@@ -574,6 +576,7 @@
     }
 
     function loop(){
+      if (paused || mode !== 'play') return;
       update();
       draw();
       if (mode === 'play') {
@@ -676,7 +679,7 @@
     }
 
     function startPlay(){
-      if (mode === 'play') return;
+      if (paused || mode === 'play') return;
       if (countBlocks(stage) === 0) {
         message.textContent = text('games.sandboxBreakout.messages.placeBlocks', 'ブロックを配置してください');
         return;
@@ -714,6 +717,7 @@
     }
 
     function keyHandler(e){
+      if (paused) return;
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         paddle.x = Math.max(0, paddle.x - PADDLE_SPEED);
@@ -727,35 +731,37 @@
     }
 
     function mouseMovePlay(e){
+      if (paused) return;
       const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
+      const x = (e.clientX - rect.left) * CANVAS_WIDTH / rect.width;
       paddle.x = Math.max(0, Math.min(CANVAS_WIDTH - paddle.w, x - paddle.w/2));
     }
 
     function touchMovePlay(e){
       e.preventDefault();
+      if (paused) return;
       const touch = e.touches[0];
       if (!touch) return;
       const rect = canvas.getBoundingClientRect();
-      const x = touch.clientX - rect.left;
+      const x = (touch.clientX - rect.left) * CANVAS_WIDTH / rect.width;
       paddle.x = Math.max(0, Math.min(CANVAS_WIDTH - paddle.w, x - paddle.w/2));
     }
 
     canvas.addEventListener('mousedown', (e) => {
-      if (mode !== 'edit') return;
+      if (paused || mode !== 'edit') return;
       pointerDown = true;
       eraseMode = (e.button === 2);
       const rect = canvas.getBoundingClientRect();
-      const pos = toStageCoords(e.clientX - rect.left, e.clientY - rect.top);
+      const pos = toStageCoords((e.clientX - rect.left)*CANVAS_WIDTH/rect.width, (e.clientY - rect.top)*CANVAS_HEIGHT/rect.height);
       if (pos) {
         placeBlock(pos.row, pos.col, eraseMode ? 'empty' : selectedBlockId);
       }
     });
 
     canvas.addEventListener('mousemove', (e) => {
-      if (mode !== 'edit' || !pointerDown) return;
+      if (paused || mode !== 'edit' || !pointerDown) return;
       const rect = canvas.getBoundingClientRect();
-      const pos = toStageCoords(e.clientX - rect.left, e.clientY - rect.top);
+      const pos = toStageCoords((e.clientX - rect.left)*CANVAS_WIDTH/rect.width, (e.clientY - rect.top)*CANVAS_HEIGHT/rect.height);
       if (pos) {
         placeBlock(pos.row, pos.col, eraseMode ? 'empty' : selectedBlockId);
       }
@@ -766,19 +772,22 @@
     canvas.addEventListener('contextmenu', (e) => { if (mode === 'edit') e.preventDefault(); });
 
     playButton.addEventListener('click', startPlay);
-    editButton.addEventListener('click', stopPlay);
+    editButton.addEventListener('click', () => { if (!paused) stopPlay(); });
 
     clearButton.addEventListener('click', () => {
+      if (paused || mode !== 'edit') return;
       stage = createEmptyStage(stage.length, stage[0].length);
       draw();
     });
 
     colsInput.input.addEventListener('change', () => {
+      if (paused || mode !== 'edit') return;
       const cols = parseInt(colsInput.input.value, 10);
       if (!Number.isFinite(cols)) return;
       resizeStage(stage.length, cols);
     });
     rowsInput.input.addEventListener('change', () => {
+      if (paused || mode !== 'edit') return;
       const rows = parseInt(rowsInput.input.value, 10);
       if (!Number.isFinite(rows)) return;
       resizeStage(rows, stage[0].length);
@@ -800,6 +809,7 @@
     });
 
     importButton.addEventListener('click', () => {
+      if (paused || mode !== 'edit') return;
       try {
         const parsed = JSON.parse(exportArea.value);
         if (!parsed || !Array.isArray(parsed.cells)) throw new Error(text('games.sandboxBreakout.errors.invalidCells', 'cellsが不正です'));
@@ -848,6 +858,7 @@
 
     function destroy(){
       stopPlay();
+      document.removeEventListener('i18n:locale-changed', onLocaleChange);
       try { if (typeof detachLocaleChange === 'function') detachLocaleChange(); } catch {}
       window.removeEventListener('keydown', keyHandler);
       canvas.removeEventListener('mousemove', mouseMovePlay);
@@ -867,18 +878,26 @@
         });
       } catch {}
     }
-    try {
-      document.addEventListener('i18n:locale-changed', () => {
-        refreshTexts();
-        try { draw(); } catch {}
-      });
-    } catch {}
+    function onLocaleChange(){
+      refreshTexts();
+      try { draw(); } catch {}
+    }
+    if (!detachLocaleChange) document.addEventListener('i18n:locale-changed', onLocaleChange);
     // Apply once for current locale
     refreshTexts();
 
     return {
-      start(){},
-      stop(){ stopPlay(); },
+      start(){
+        paused = false;
+        if (mode === 'play' && !rafId) rafId = requestAnimationFrame(loop);
+      },
+      stop(){
+        paused = true;
+        pointerDown = false;
+        eraseMode = false;
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      },
       destroy,
       getScore(){ return score; }
     };

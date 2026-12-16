@@ -445,59 +445,90 @@
       updateBadges();
     }
 
-    function playerAllInHome(){
-      if (state.playerBar > 0) return false;
+    function playerAllInHome(position){
+      if (position.playerBar > 0) return false;
       for (let i = 6; i < BOARD_POINTS; i++){
-        if (state.board[i].owner === PLAYER) return false;
+        if (position.board[i].owner === PLAYER) return false;
       }
       return true;
     }
 
-    function aiAllInHome(){
-      if (state.aiBar > 0) return false;
+    function aiAllInHome(position){
+      if (position.aiBar > 0) return false;
       for (let i = 0; i < 18; i++){
-        if (state.board[i].owner === AI) return false;
+        if (position.board[i].owner === AI) return false;
       }
       return true;
     }
 
-    function hasHigherPlayerChecker(from){
+    function hasHigherPlayerChecker(from, position){
       for (let i = from + 1; i <= 5; i++){
-        if (state.board[i].owner === PLAYER) return true;
+        if (position.board[i].owner === PLAYER) return true;
       }
       return false;
     }
 
-    function hasLowerAiChecker(from){
+    function hasLowerAiChecker(from, position){
       for (let i = from - 1; i >= 18; i--){
-        if (state.board[i].owner === AI) return true;
+        if (position.board[i].owner === AI) return true;
       }
       return false;
+    }
+
+    function movesForDice(position, dice){
+      return [...new Set(dice)].flatMap(die => generateMovesForDie(state.currentPlayer, die, position));
+    }
+
+    function afterMove(position, move){
+      const { playerBar, aiBar, playerOff, aiOff } = position;
+      const copy = { playerBar, aiBar, playerOff, aiOff, board: position.board.map(point => ({ ...point })) };
+      applyMoveToPosition(copy, state.currentPlayer, move);
+      return copy;
+    }
+
+    function remainingDice(dice, used){
+      const copy = dice.slice();
+      copy.splice(copy.indexOf(used), 1);
+      return copy;
+    }
+
+    function maxDiceUsed(position, dice){
+      if (dice.length === 0) return 0;
+      const moves = movesForDice(position, dice);
+      if (dice.length === 1) return moves.length ? 1 : 0;
+      let best = 0;
+      for (const move of moves){
+        const count = 1 + maxDiceUsed(afterMove(position, move), remainingDice(dice, move.die));
+        if (count === dice.length) return count;
+        if (count > best) best = count;
+      }
+      return best;
     }
 
     function buildLegalMoves(){
-      if (state.movesLeft.length === 0) return [];
-      const uniqueDice = [...new Set(state.movesLeft)];
-      const moves = [];
-      for (const die of uniqueDice){
-        const generated = generateMovesForDie(state.currentPlayer, die);
-        moves.push(...generated);
+      const dice = state.movesLeft;
+      const moves = movesForDice(state, dice);
+      if (dice.length < 2 || moves.length < 2) return moves;
+      // Use the greatest possible number of dice; if only one of two
+      // different dice can be played, the higher die has priority.
+      let best = 0, bestMoves = [];
+      for (const move of moves){
+        const count = 1 + maxDiceUsed(afterMove(state, move), remainingDice(dice, move.die));
+        if (count > best){ best = count; bestMoves = []; }
+        if (count === best) bestMoves.push(move);
       }
-      if (moves.length === 0) return moves;
-      if (state.currentPlayer === PLAYER && state.playerBar > 0){
-        return moves.filter(m => m.from === 'bar');
+      if (dice.length === 2 && best === 1 && dice[0] !== dice[1]){
+        const high = Math.max(...bestMoves.map(move => move.die));
+        return bestMoves.filter(move => move.die === high);
       }
-      if (state.currentPlayer === AI && state.aiBar > 0){
-        return moves.filter(m => m.from === 'bar');
-      }
-      return moves;
+      return bestMoves;
     }
 
-    function generateMovesForDie(owner, die){
+    function generateMovesForDie(owner, die, position){
       const moves = [];
-      const board = state.board;
+      const board = position.board;
       if (owner === PLAYER){
-        if (state.playerBar > 0){
+        if (position.playerBar > 0){
           const destIndex = 24 - die;
           const target = board[destIndex];
           if (canLand(owner, target)){
@@ -515,15 +546,15 @@
               moves.push({ from: i, to: dest, die, hit: target.owner === AI && target.count === 1, bearOff: false });
             }
           } else {
-            if (i <= 5 && playerAllInHome()){
-              if (dest === -1 || !hasHigherPlayerChecker(i)){
+            if (i <= 5 && playerAllInHome(position)){
+              if (dest === -1 || !hasHigherPlayerChecker(i, position)){
                 moves.push({ from: i, to: null, die, hit: false, bearOff: true });
               }
             }
           }
         }
       } else {
-        if (state.aiBar > 0){
+        if (position.aiBar > 0){
           const destIndex = die - 1;
           const target = board[destIndex];
           if (canLand(owner, target)){
@@ -541,8 +572,8 @@
               moves.push({ from: i, to: dest, die, hit: target.owner === PLAYER && target.count === 1, bearOff: false });
             }
           } else {
-            if (i >= 18 && aiAllInHome()){
-              if (dest === 24 || !hasLowerAiChecker(i)){
+            if (i >= 18 && aiAllInHome(position)){
+              if (dest === 24 || !hasLowerAiChecker(i, position)){
                 moves.push({ from: i, to: null, die, hit: false, bearOff: true });
               }
             }
@@ -654,6 +685,7 @@
         return;
       }
       refreshLegalMoves();
+      if (state.legalMoves.length === 0) endTurn();
     }
 
     function refreshScore(){
@@ -709,57 +741,35 @@
       }
     }
 
-    function applyMove(owner, move){
+    function applyMoveToPosition(position, owner, move){
+      const barKey = owner === PLAYER ? 'playerBar' : 'aiBar';
       if (move.from === 'bar'){
-        if (owner === PLAYER){
-          state.playerBar = Math.max(0, state.playerBar - 1);
-        } else {
-          state.aiBar = Math.max(0, state.aiBar - 1);
-        }
+        position[barKey] -= 1;
       } else {
-        const fromPoint = state.board[move.from];
+        const fromPoint = position.board[move.from];
         fromPoint.count -= 1;
-        if (fromPoint.count <= 0){
-          fromPoint.count = 0;
-          fromPoint.owner = null;
-        }
+        if (fromPoint.count === 0) fromPoint.owner = null;
       }
 
       if (move.bearOff){
-        if (owner === PLAYER){
-          state.playerOff += 1;
-          awardXpSafely(XP_GAIN.move + XP_GAIN.bear);
-        } else {
-          state.aiOff += 1;
-        }
+        position[owner === PLAYER ? 'playerOff' : 'aiOff'] += 1;
         return;
       }
 
-      const destPoint = state.board[move.to];
-      if (destPoint.owner && destPoint.owner !== owner){
-        // hit
-        if (destPoint.count === 1){
-          if (owner === PLAYER){
-            state.playerHits += 1;
-            state.aiBar += 1;
-            awardXpSafely(XP_GAIN.move + XP_GAIN.hit);
-          } else {
-            state.aiHits += 1;
-            state.playerBar += 1;
-          }
-          destPoint.owner = owner;
-          destPoint.count = 1;
-        }
-      } else {
-        if (destPoint.owner === owner){
-          destPoint.count += 1;
-        } else {
-          destPoint.owner = owner;
-          destPoint.count = 1;
-        }
-        if (owner === PLAYER){
-          awardXpSafely(XP_GAIN.move);
-        }
+      const dest = position.board[move.to];
+      if (move.hit){
+        position[owner === PLAYER ? 'aiBar' : 'playerBar'] += 1;
+        dest.count = 0;
+      }
+      dest.owner = owner;
+      dest.count += 1;
+    }
+
+    function applyMove(owner, move){
+      applyMoveToPosition(state, owner, move);
+      if (move.hit) state[owner === PLAYER ? 'playerHits' : 'aiHits'] += 1;
+      if (owner === PLAYER){
+        awardXpSafely(XP_GAIN.move + (move.hit ? XP_GAIN.hit : move.bearOff ? XP_GAIN.bear : 0));
       }
     }
 

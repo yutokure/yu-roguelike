@@ -248,8 +248,23 @@
     spellUplift.textContent = translatePopulite('spells.uplift', () => `2) 隆起 (40)`, { cost: 40 });
     const spellPurify = document.createElement('button');
     spellPurify.textContent = translatePopulite('spells.purify', () => `3) 浄化雨 (50)`, { cost: 50 });
+    spellGuard.addEventListener('click', () => {
+      castBarrier();
+      draw();
+      renderHUD();
+    });
     spellButtons.appendChild(spellGuard);
+    spellUplift.addEventListener('click', () => {
+      castUplift();
+      draw();
+      renderHUD();
+    });
     spellButtons.appendChild(spellUplift);
+    spellPurify.addEventListener('click', () => {
+      castPurify();
+      draw();
+      renderHUD();
+    });
     spellButtons.appendChild(spellPurify);
     controlBox.appendChild(controlTitle);
     controlBox.appendChild(controlInfo);
@@ -439,7 +454,6 @@
         }
       }
       const nextSettlements = [];
-      const now = performance.now();
       const existingMap = new Map();
       for (const settlement of state.settlements){
         existingMap.set(`${settlement.x},${settlement.y}`, settlement);
@@ -454,7 +468,7 @@
             level,
             population: Math.floor(5 + Math.random() * 4),
             progress: Math.random(),
-            barrierUntil: 0,
+            barrierRemaining: 0,
             buildAwarded: 0,
             lastDamage: 0,
             shielded: false,
@@ -559,6 +573,7 @@
     }
 
     function triggerPrayer(){
+      if (!state.running || state.ended || state.paused) return;
       if (state.prayerCooldown > 0){
         updateStatusMessage(translatePopulite('status.prayerCooldown', '祈りはまだ冷却中です…'));
         return;
@@ -578,9 +593,7 @@
     function updateCooldowns(dt){
       state.prayerCooldown = Math.max(0, state.prayerCooldown - dt);
       for (const s of state.settlements){
-        if (s.barrierUntil && s.barrierUntil <= performance.now()){
-          s.barrierUntil = 0;
-        }
+        s.barrierRemaining = Math.max(0, s.barrierRemaining - dt);
       }
     }
 
@@ -638,7 +651,7 @@
           }
         }
         if (!hit) continue;
-        if (s.barrierUntil && s.barrierUntil > now){
+        if (s.barrierRemaining > 0){
           showPopup((s.x + 1.5) * TILE_SIZE, (s.y + 1.5) * TILE_SIZE, translatePopulite('popup.barrierBlocked', 'バリアが防いだ！'), { variant:'shield' });
           continue;
         }
@@ -664,19 +677,20 @@
     }
 
     function castBarrier(){
+      if (!state.running || state.ended || state.paused) return;
       const cost = 30;
       if (state.mana < cost){ updateStatusMessage(translatePopulite('status.manaShort', 'マナが不足しています…')); return; }
       if (state.settlements.length === 0){ updateStatusMessage(translatePopulite('status.noSettlements', '守るべき集落がありません')); return; }
       const target = state.settlements.reduce((best, cur) => (cur.population > (best?.population || -1) ? cur : best), null);
       if (!target) return;
       state.mana -= cost;
-      const now = performance.now();
-      target.barrierUntil = now + 10000;
+      target.barrierRemaining = 10;
       logEvent(translatePopulite('log.barrierCast', () => `守護バリアが集落(${target.x},${target.y})を包み込む`, { x: target.x, y: target.y }));
       awardXp(5, { type:'spell', spell:'barrier' });
     }
 
     function castUplift(){
+      if (!state.running || state.ended || state.paused) return;
       const cost = 40;
       if (state.mana < cost){ updateStatusMessage(translatePopulite('status.manaShort', 'マナが不足しています…')); return; }
       state.mana -= cost;
@@ -700,6 +714,7 @@
     }
 
     function castPurify(){
+      if (!state.running || state.ended || state.paused) return;
       const cost = 50;
       if (state.mana < cost){ updateStatusMessage(translatePopulite('status.manaShort', 'マナが不足しています…')); return; }
       state.mana -= cost;
@@ -844,7 +859,7 @@
         ctx.font = 'bold 14px system-ui';
         ctx.textAlign = 'center';
         ctx.fillText(String(s.population), px + size / 2, py + size / 2 + 5);
-        if (s.barrierUntil && s.barrierUntil > performance.now()){
+        if (s.barrierRemaining > 0){
           ctx.fillStyle = COLOR_PALETTE.barrier;
           ctx.fillRect(px, py, size, size);
         }
@@ -899,11 +914,10 @@
     }
 
     function start(){
+      container.inert = false;
       if (state.running) return;
       if (state.ended) return;
       state.running = true;
-      state.paused = false;
-      pauseOverlay.style.display = 'none';
       shortcuts?.disableKey?.('r');
       shortcuts?.disableKey?.('Space');
       shortcuts?.disableKey?.(' ');
@@ -912,6 +926,7 @@
     }
 
     function stop(opts = {}){
+      container.inert = true;
       if (!state.running) return;
       state.running = false;
       cancelAnimationFrame(raf);
@@ -936,8 +951,7 @@
     }
 
     function handlePointer(e){
-      if (state.ended) return;
-      if (state.paused) return;
+      if (!state.running || state.ended || state.paused) return;
       if (e.buttons !== 1) return;
       const rect = canvas.getBoundingClientRect();
       const scaleX = rect.width ? canvas.width / rect.width : 1;
@@ -953,6 +967,7 @@
     }
 
     function handlePointerDown(e){
+      if (!state.running || state.ended || state.paused) return;
       if (e.button === 2){
         e.preventDefault();
         triggerPrayer();
@@ -972,11 +987,11 @@
     function onContextMenu(e){ e.preventDefault(); }
 
     function onKey(e){
+      if (!state.running || state.ended || e.defaultPrevented || e.isComposing) return;
       if (['Space', ' ', 'Digit1', 'Digit2', 'Digit3', 'Numpad1', 'Numpad2', 'Numpad3'].includes(e.code) || ['1','2','3'].includes(e.key)){
         e.preventDefault();
       }
-      if (state.ended) return;
-      if (e.code === 'Space' || e.key === ' '){ togglePause(); return; }
+      if (e.code === 'Space' || e.key === ' '){ if (!e.repeat) togglePause(); return; }
       if (state.paused) return;
       if (e.code === 'Digit1' || e.code === 'Numpad1' || e.key === '1') castBarrier();
       if (e.code === 'Digit2' || e.code === 'Numpad2' || e.key === '2') castUplift();

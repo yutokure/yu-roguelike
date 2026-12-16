@@ -469,9 +469,17 @@
     const legal = [];
     for (const move of pseudo){
       const { board: nextBoard, hands: nextHands } = applyMove(board, hands, color, move);
-      if (!isKingInCheck(nextBoard, color)){
-        legal.push(move);
+      if (isKingInCheck(nextBoard, color)) continue;
+      if (move.drop && move.piece === 'P'){
+        const enemy = opposite(color);
+        const kingY = move.to.y + direction(color);
+        if (nextBoard[kingY]?.[move.to.x]?.type === 'K' && nextBoard[kingY][move.to.x].owner === enemy){
+          const escapes = generatePseudoMoves(nextBoard, nextHands, enemy).some(reply =>
+            !reply.drop && !isKingInCheck(applyMove(nextBoard, nextHands, enemy, reply).board, enemy));
+          if (!escapes) continue;
+        }
       }
+      legal.push(move);
     }
     return legal;
   }
@@ -636,7 +644,21 @@
     let hover = null;
     let lastMove = null;
 
+    let aiTimer = null;
+    function cancelAi(){
+      clearTimeout(aiTimer);
+      aiTimer = null;
+    }
+    function scheduleAi(){
+      cancelAi();
+      aiTimer = setTimeout(() => {
+        aiTimer = null;
+        if (running && !ended && turn === 'b') aiTurn();
+      }, difficulty === 'HARD' ? 500 : 320);
+    }
+
     function setup(){
+      cancelAi();
       board = START_POSITION.map(row => row.map(cell => {
         if (!cell) return null;
         const lower = cell === cell.toLowerCase();
@@ -1028,12 +1050,17 @@
       draw();
     }
 
+    function cellFromPointer(event){
+      const rect = canvas.getBoundingClientRect();
+      const x = Math.floor(((event.clientX - rect.left) * canvas.width / rect.width - BOARD_MARGIN) / TILE_SIZE);
+      const y = Math.floor(((event.clientY - rect.top) * canvas.height / rect.height - BOARD_MARGIN) / TILE_SIZE);
+      return { x, y };
+    }
+
     function handleClick(event){
       if (!running || ended) return;
       if (turn !== 'w') return;
-      const rect = canvas.getBoundingClientRect();
-      const x = Math.floor((event.clientX - rect.left - BOARD_MARGIN) / TILE_SIZE);
-      const y = Math.floor((event.clientY - rect.top - BOARD_MARGIN) / TILE_SIZE);
+      const { x, y } = cellFromPointer(event);
       if (!isInBounds(x, y)) return;
 
       const picked = pickMoveFromCell({ x, y });
@@ -1050,13 +1077,7 @@
         availableMoves = [];
         updateStatus();
         draw();
-        setTimeout(() => {
-          if (!ended){
-            updateStatus();
-            draw();
-            aiTurn();
-          }
-        }, difficulty === 'HARD' ? 500 : 320);
+        scheduleAi();
         return;
       }
 
@@ -1075,9 +1096,7 @@
 
     function handleMove(event){
       if (!running) return;
-      const rect = canvas.getBoundingClientRect();
-      const x = Math.floor((event.clientX - rect.left - BOARD_MARGIN) / TILE_SIZE);
-      const y = Math.floor((event.clientY - rect.top - BOARD_MARGIN) / TILE_SIZE);
+      const { x, y } = cellFromPointer(event);
       if (!isInBounds(x, y)){
         if (hover){
           hover = null;
@@ -1105,7 +1124,7 @@
     function start(){
       if (running) return;
       running = true;
-      setup();
+      if (!ended && turn === 'b') scheduleAi();
       canvas.addEventListener('click', handleClick);
       canvas.addEventListener('mousemove', handleMove);
       canvas.addEventListener('mouseleave', handleLeave);
@@ -1115,6 +1134,7 @@
     function stop(){
       if (!running) return;
       running = false;
+      cancelAi();
       canvas.removeEventListener('click', handleClick);
       canvas.removeEventListener('mousemove', handleMove);
       canvas.removeEventListener('mouseleave', handleLeave);
@@ -1149,6 +1169,7 @@
     document.addEventListener('i18n:locale-changed', handleLocaleChange);
     applyLocale();
 
+    setup();
     return { start, stop, destroy, getScore };
   }
 

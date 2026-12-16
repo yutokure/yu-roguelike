@@ -1026,6 +1026,7 @@
     const ui = {
         initialized: false,
         root: null,
+        screen: null,
         list: null,
         customList: null,
         customForm: null,
@@ -1035,7 +1036,6 @@
     };
 
     let renderScheduled = false;
-    let saveScheduled = false;
     let playtimeTimerId = null;
     let lastPlaytimeTimestamp = 0;
 
@@ -1330,8 +1330,14 @@
         return true;
     }
 
+    function canRender() {
+        return ui.initialized && !global.document?.hidden
+            && !ui.root?.hidden && ui.root?.style.display !== 'none'
+            && ui.screen?.style.display !== 'none';
+    }
+
     function scheduleRender() {
-        if (!ui.initialized) return;
+        if (!canRender()) return;
         if (renderScheduled) return;
         renderScheduled = true;
         const callback = () => {
@@ -1345,26 +1351,6 @@
         }
     }
 
-    function scheduleSave() {
-        if (saveScheduled) return;
-        saveScheduled = true;
-        const flush = () => {
-            saveScheduled = false;
-            try {
-                if (typeof global.saveAll === 'function') {
-                    global.saveAll();
-                }
-            } catch (err) {
-                // ignore persistence errors
-            }
-        };
-        if (typeof global.requestIdleCallback === 'function') {
-            global.requestIdleCallback(flush, { timeout: 1000 });
-        } else {
-            setTimeout(flush, 250);
-        }
-    }
-
     function applyPlaytimeDelta(seconds) {
         if (!Number.isFinite(seconds) || seconds <= 0) return;
         if (!incrementStat('core.playTimeSeconds', seconds)) return;
@@ -1373,11 +1359,11 @@
             notifyChange();
             return;
         }
-        if (ui.initialized) {
+        if (canRender() && !ui.statsList?.closest('[hidden]')) {
             renderStatisticsSummary();
             renderStats();
         }
-        scheduleSave();
+        global.scheduleSaveAll?.({ playtimeOnly: true });
     }
 
     function tickPlaytime() {
@@ -1462,12 +1448,17 @@
     }
 
     function renderAll() {
+        if (!canRender()) return;
         evaluateAutoAchievements();
-        renderAchievements();
-        renderCustomAchievements();
-        renderCategorySummary();
-        renderStatisticsSummary();
-        renderStats();
+        if (!ui.list?.closest('[hidden]')) {
+            renderAchievements();
+            renderCustomAchievements();
+            renderCategorySummary();
+        }
+        if (!ui.statsList?.closest('[hidden]')) {
+            renderStatisticsSummary();
+            renderStats();
+        }
     }
 
     function renderAchievements() {
@@ -1955,7 +1946,7 @@
 
     function notifyChange() {
         scheduleRender();
-        scheduleSave();
+        global.scheduleSaveAll?.();
     }
 
     function recordEvent(type, payload = {}) {
@@ -2300,6 +2291,7 @@
     function initUI(options = {}) {
         if (ui.initialized) return;
         ui.root = options.root || null;
+        ui.screen = options.screen || null;
         ui.list = options.list || null;
         ui.customList = options.customList || null;
         ui.customForm = options.customForm || null;
@@ -2318,7 +2310,10 @@
     }
 
     if (typeof global.document?.addEventListener === 'function') {
-        global.document.addEventListener('visibilitychange', resetPlaytimeClock, { passive: true });
+        global.document.addEventListener('visibilitychange', () => {
+            resetPlaytimeClock();
+            if (!global.document.hidden) refresh();
+        }, { passive: true });
         global.document.addEventListener('i18n:locale-changed', () => {
             if (ui.initialized) renderAll();
         }, { passive: true });

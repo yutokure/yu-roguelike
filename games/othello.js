@@ -407,7 +407,7 @@
 
     function animate(){ cancelAnimationFrame(rafId); const step=()=>{ let done=true; for(const a of anims){ a.t = Math.min(1, a.t + 0.12); if (a.t<1) done=false; } draw(); if(!done) rafId=requestAnimationFrame(step); else anims.length=0; }; rafId=requestAnimationFrame(step); }
     function start(){
-      if (!running){
+      if (!running && !ended){
         running=true;
         canvas.addEventListener('click', click);
         canvas.addEventListener('mousemove', mousemove);

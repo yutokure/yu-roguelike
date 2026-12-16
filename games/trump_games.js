@@ -674,6 +674,7 @@
       return String(value ?? '');
     };
     let detachLocale = null;
+    opts?.shortcuts?.disableKey?.('r');
 
     const persisted = loadPersisted();
     const difficulty = (opts?.difficulty || 'NORMAL').toUpperCase();
@@ -686,6 +687,8 @@
       multiplier,
       currentGame: null,
       currentRuntime: null,
+      roundTimers: null,
+      paused: false,
       actions: [],
       hotkeys: new Map(),
       stats: persisted.stats || {},
@@ -942,10 +945,8 @@
           closeSettingsPanel();
         }
       };
-      setTimeout(() => {
-        document.addEventListener('mousedown', handleClickOutside, true);
-        window.addEventListener('keydown', handleKeydown, true);
-      }, 0);
+      document.addEventListener('mousedown', handleClickOutside, true);
+      window.addEventListener('keydown', handleKeydown, true);
       settingsPanelCleanup = () => {
         document.removeEventListener('mousedown', handleClickOutside, true);
         window.removeEventListener('keydown', handleKeydown, true);
@@ -1036,12 +1037,17 @@
       }
     }
 
-    function returnToSelection(){
-      if (state.currentRuntime) {
-        try { state.currentRuntime.stop && state.currentRuntime.stop(); } catch {}
-        try { state.currentRuntime.destroy && state.currentRuntime.destroy(); } catch {}
-      }
+    function disposeRound(){
+      state.roundTimers?.clear();
+      state.roundTimers = null;
+      try { state.currentRuntime?.stop?.(); } catch {}
+      try { state.currentRuntime?.destroy?.(); } catch {}
       state.currentRuntime = null;
+      toastContainer.replaceChildren();
+    }
+
+    function returnToSelection(){
+      disposeRound();
       state.currentGame = null;
       state.selectedGameId = null;
       state.localeListeners.clear();
@@ -1175,11 +1181,9 @@
 
     function launchGame(def){
       closeSettingsPanel();
-      if (state.currentRuntime) {
-        try { state.currentRuntime.stop && state.currentRuntime.stop(); } catch {}
-        try { state.currentRuntime.destroy && state.currentRuntime.destroy(); } catch {}
-        state.currentRuntime = null;
-      }
+      disposeRound();
+      const timers = createRoundTimers();
+      state.roundTimers = timers;
       state.localeListeners.clear();
       state.currentGame = def;
       state.selectedGameId = def.id;
@@ -1193,7 +1197,11 @@
       const context = {
         difficulty: state.difficulty,
         multiplier: state.multiplier,
-        award: (base, meta) => difficultyAward(base, Object.assign({ game: def.id }, meta || {})),
+        award: (base, meta) => state.roundTimers === timers && !state.paused
+          ? difficultyAward(base, Object.assign({ game: def.id }, meta || {}))
+          : 0,
+        defer: timers.schedule,
+        clearRoundTimers: timers.clear,
         cardUtils: { createDeck, shuffle: shuffleInPlace, renderCard, updateCardFace, drawCard, cloneCard, cardValue, formatCard, arrangeFan },
         setStatus,
         setScore,
@@ -1241,6 +1249,7 @@
         else if (def.id === 'baba') runtime = createBabaGame(gameRoot, context);
         else runtime = createPlaceholderGame(gameRoot, context, def);
       } catch (err) {
+        disposeRound();
         console.error('Trump game init failed', err);
         showToast(text('errors.initToast', 'ゲームの初期化に失敗しました。'), { type: 'warn' });
         const fallback = document.createElement('div');
@@ -1365,8 +1374,7 @@
     }
 
     function handleKeydown(e){
-      if (!state.currentGame) return;
-      if (e.repeat) return;
+      if (!state.currentGame || state.paused || e.repeat || e.defaultPrevented || e.isComposing) return;
       const key = e.key.toUpperCase();
       if (key === 'ESCAPE' || key === 'ESC') {
         e.preventDefault();
@@ -1405,17 +1413,23 @@
 
     return {
       start(){
-        try { state.currentRuntime && state.currentRuntime.start && state.currentRuntime.start(); } catch{}
+        state.paused = false;
+        wrapper.inert = false;
+        state.roundTimers?.resume();
+        try { state.currentRuntime?.start?.(); } catch {}
       },
       stop(){
-        try { state.currentRuntime && state.currentRuntime.stop && state.currentRuntime.stop(); } catch{}
+        state.paused = true;
+        wrapper.inert = true;
+        state.roundTimers?.pause();
+        closeSettingsPanel();
+        try { state.currentRuntime?.stop?.(); } catch {}
       },
       destroy(){
         state.destroyed = true;
         document.removeEventListener('keydown', handleKeydown);
         if (state.saveTimer) { clearTimeout(state.saveTimer); state.saveTimer = null; }
-        try { state.currentRuntime && state.currentRuntime.destroy && state.currentRuntime.destroy(); } catch{}
-        state.currentRuntime = null;
+        disposeRound();
         closeSettingsPanel();
         state.settingsListeners.clear();
         state.localeListeners.clear();
@@ -1427,6 +1441,48 @@
       },
       getScore(){
         try { return state.currentRuntime && state.currentRuntime.getScore ? state.currentRuntime.getScore() : 0; } catch{ return 0; }
+      }
+    };
+  }
+
+  // Delayed turns belong to one inner round. Pausing freezes their
+  // remaining delay; changing rounds or leaving drops them altogether.
+  function createRoundTimers(){
+    const pending = new Set();
+    let paused = false;
+
+    function arm(task){
+      task.due = performance.now() + task.remaining;
+      task.id = setTimeout(() => {
+        pending.delete(task);
+        task.callback();
+      }, task.remaining);
+    }
+
+    return {
+      schedule(callback, delay){
+        const task = { callback, remaining: delay, due: 0, id: null };
+        pending.add(task);
+        if (!paused) arm(task);
+      },
+      clear(){
+        for (const task of pending) clearTimeout(task.id);
+        pending.clear();
+      },
+      pause(){
+        if (paused) return;
+        paused = true;
+        const now = performance.now();
+        for (const task of pending) {
+          clearTimeout(task.id);
+          task.id = null;
+          task.remaining = Math.max(0, task.due - now);
+        }
+      },
+      resume(){
+        if (!paused) return;
+        paused = false;
+        for (const task of pending) arm(task);
       }
     };
   }
@@ -2984,6 +3040,7 @@
     }
 
     function restart(){
+      ctx.clearRoundTimers();
       state.players = playerConfigs.map((config, idx) => ({
         name: text(config.key, config.fallback),
         hand: [],
@@ -3023,7 +3080,7 @@
       if (state.finished) return;
       if (state.turn !== 0) {
         state.awaitingPlayer = false;
-        setTimeout(() => {
+        ctx.defer(() => {
           const legal = legalCards(state.turn);
           const card = chooseAiCard(state.turn, legal);
           playCard(state.turn, card);
@@ -3084,7 +3141,7 @@
       if (playerIdx === 0) state.awaitingPlayer = false;
       if (state.trick.length === 4) {
         render();
-        setTimeout(resolveTrick, 400);
+        ctx.defer(resolveTrick, 400);
       } else {
         state.turn = (state.turn + 1) % 4;
         render();
@@ -3382,6 +3439,7 @@
     }
 
     function restart(){
+      ctx.clearRoundTimers();
       const deck = ctx.cardUtils.createDeck().filter(card => card.suit !== 'joker');
       ctx.cardUtils.shuffle(deck);
       state.players = playerConfigs.map((config, idx) => ({
@@ -3473,7 +3531,7 @@
         render();
         return;
       }
-      setTimeout(() => {
+      ctx.defer(() => {
         const legal = legalCards(state.turn);
         if (legal.length) {
           const card = chooseAiCard(legal);
@@ -3690,7 +3748,7 @@
         state.pendingReset.clear();
         pending.forEach((entry, idx) => {
           if (!entry) return;
-          setTimeout(() => {
+          ctx.defer(() => {
             entry.faceUp = false;
             ctx.cardUtils.updateCardFace(entry.element, entry.card, false);
             if (idx === pending.length - 1) updateStatus();
@@ -3742,8 +3800,9 @@
     }
 
     function startTimer(){
+      if (state.running) return;
       state.running = true;
-      state.startTime = performance.now();
+      state.startTime = performance.now() - state.elapsed;
       state.timerId = setInterval(() => {
         if (!state.running) return;
         state.elapsed = performance.now() - state.startTime;
@@ -3752,6 +3811,7 @@
     }
 
     function stopTimer(){
+      if (!state.running) return;
       state.running = false;
       if (state.timerId) { clearInterval(state.timerId); state.timerId = null; }
       state.elapsed = performance.now() - state.startTime;
@@ -3784,7 +3844,7 @@
       if (state.flipped.length === 2) {
         state.locked = true;
         state.attempts++;
-        setTimeout(checkPair, 320);
+        ctx.defer(checkPair, 320);
       }
       updateStatus();
     }
@@ -3806,7 +3866,7 @@
         state.streak = 0;
         ctx.award(1, { type: 'memory-miss' });
         if (autoFlipEnabled) {
-          setTimeout(() => {
+          ctx.defer(() => {
             a.faceUp = false; b.faceUp = false;
             ctx.cardUtils.updateCardFace(a.element, a.card, false);
             ctx.cardUtils.updateCardFace(b.element, b.card, false);
@@ -3861,6 +3921,7 @@
     }
 
     function restart(){
+      ctx.clearRoundTimers();
       state.cards = buildDeck();
       state.flipped = [];
       state.matches = 0;
@@ -3888,8 +3949,8 @@
     restart();
 
     return {
-      start(){ if (state.running && !state.timerId) startTimer(); },
-      stop(){ if (state.timerId) { clearInterval(state.timerId); state.timerId = null; } state.running = false; },
+      start(){ if (state.startTime && !state.finished) startTimer(); },
+      stop: stopTimer,
       destroy(){
         if (state.timerId) clearInterval(state.timerId);
         cleanup.forEach(fn => {
@@ -4299,6 +4360,7 @@
     }
 
     function initGame(){
+      ctx.clearRoundTimers();
       for (const p of players) {
         p.hand = [];
         p.finishedAt = null;
@@ -4436,7 +4498,7 @@
       }
       render();
       if (!current.human) {
-        setTimeout(() => {
+        ctx.defer(() => {
           executeTurn(current);
         }, 600);
       }
@@ -5163,6 +5225,7 @@
     ]);
 
     function initGame(){
+      ctx.clearRoundTimers();
       players.forEach(p => { p.hand = []; p.finishedAt = null; });
       state.order = [];
       state.current = 0;
@@ -5413,7 +5476,7 @@
           { key: 'minigame.trump_games.common.status.turn', params, fallback }
         );
         render();
-        setTimeout(() => executeTurn(current), 600);
+        ctx.defer(() => executeTurn(current), 600);
       }
     }
 
@@ -5666,6 +5729,7 @@
     }
 
     function initGame(){
+      ctx.clearRoundTimers();
       players.forEach(p => { p.hand = []; p.finishedAt = null; });
       state.deck = ctx.cardUtils.createDeck().filter(card => card.suit !== 'joker');
       ctx.cardUtils.shuffle(state.deck);
@@ -5790,7 +5854,7 @@
       } else {
         updateActions();
         render();
-        setTimeout(() => aiTakeTurn(player), 650);
+        ctx.defer(() => aiTakeTurn(player), 650);
       }
     }
 
@@ -6287,7 +6351,7 @@
           };
           updateActions();
         } else {
-          setTimeout(() => advanceTurnFrom(playerId, { skipPenalty: true }), 480);
+          ctx.defer(() => advanceTurnFrom(playerId, { skipPenalty: true }), 480);
         }
       } else if (state.skipNext === playerId) {
         const player = players[playerId];
@@ -6304,7 +6368,7 @@
           };
           updateActions();
         } else {
-          setTimeout(() => advanceTurnFrom(playerId, { skipPenalty: true }), 420);
+          ctx.defer(() => advanceTurnFrom(playerId, { skipPenalty: true }), 420);
         }
       }
       return handled;
@@ -6343,7 +6407,7 @@
         updateActions();
         if (state.finished) return;
         if (playerId !== 0) {
-          setTimeout(() => aiTurn(players[playerId]), 620);
+          ctx.defer(() => aiTurn(players[playerId]), 620);
         }
       };
       if (!opts.skipPenalty && state.awaitingUno != null) {
@@ -6352,7 +6416,7 @@
         if (humanAwaiting) {
           updateStatusMessage();
           updateActions();
-          setTimeout(() => {
+          ctx.defer(() => {
             enforceUnoPenalty();
             if (state.finished) return;
             continueTurn();
@@ -6526,7 +6590,7 @@
       if (!drawn.length) {
         ctx.showToast(text('minigame.trump_games.uno.toast.emptyDeck', '引けるカードがありません。'), { type: 'warn', duration: 1500 });
         state.canPass = false;
-        setTimeout(() => advanceTurnFrom(0), 600);
+        ctx.defer(() => advanceTurnFrom(0), 600);
         return;
       }
       const card = drawn[drawn.length - 1];
@@ -6537,7 +6601,7 @@
       } else {
         ctx.showToast(text('minigame.trump_games.uno.toast.noPlayable', '出せるカードがありません。自動的にパスします。'), { duration: 1700 });
         state.canPass = false;
-        setTimeout(() => advanceTurnFrom(0), 900);
+        ctx.defer(() => advanceTurnFrom(0), 900);
       }
       updateActions();
     }
@@ -6708,7 +6772,7 @@
       if (playable.length) {
         playable.sort((a, b) => aiCardPriority(b) - aiCardPriority(a));
         const chosen = playable[0];
-        setTimeout(() => playCard(player, chosen), 420);
+        ctx.defer(() => playCard(player, chosen), 420);
         return;
       }
       const drawn = drawCards(player, 1);
@@ -6717,7 +6781,7 @@
         state.lastActionMessage = text('minigame.trump_games.uno.log.draw', '{name} が 1 枚ドローした', { name: player.name });
         render();
         if (canPlayCard(latest)) {
-          setTimeout(() => playCard(player, latest), 420);
+          ctx.defer(() => playCard(player, latest), 420);
           return;
         }
       } else {
@@ -6827,6 +6891,7 @@
     }
 
     function initGame(){
+      ctx.clearRoundTimers();
       players.forEach(player => { player.hand = []; player.declared = false; });
       state.deck = createUnoDeck();
       state.discard = [];
@@ -6982,6 +7047,7 @@
     }
 
     function initGame(){
+      ctx.clearRoundTimers();
       players.forEach(player => { player.hand = []; player.declared = false; });
       state.deck = ctx.cardUtils.createDeck().filter(card => card.suit !== 'joker');
       ctx.cardUtils.shuffle(state.deck);
@@ -7028,7 +7094,7 @@
       }
       state.drawUsed = true;
       render();
-      setTimeout(() => advanceTurn(), 400);
+      ctx.defer(() => advanceTurn(), 400);
     }
 
     function handleDeclare(){
@@ -7121,7 +7187,7 @@
       } else {
         updateActions();
         render();
-        setTimeout(() => aiTurn(players[state.turn]), 480);
+        ctx.defer(() => aiTurn(players[state.turn]), 480);
       }
     }
 

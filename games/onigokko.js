@@ -108,6 +108,8 @@
     let stage = null;
     let background = null;
     let running = false;
+    let finished = false;
+    let destroyed = false;
     let pendingStart = false;
     let raf = 0;
     let lastTs = 0;
@@ -287,11 +289,12 @@
     function endGame(result){
       if (!running) return;
       running = false;
+      finished = true;
       pendingStart = false;
       cancelAnimationFrame(raf);
       enableHostShortcuts();
       if (result === 'caught'){
-        setStatus('status.caught_no_reward', '捕まってしまった！獲得EXPなし');
+        setStatus('status.caught', '捕まった！');
       } else if (result === 'escaped'){
         if (!victoryGranted){
           awardXp(SURVIVAL_BONUS, { reason: 'clear', gameId: 'onigokko' });
@@ -324,7 +327,6 @@
       draw();
 
       if (checkCaught()){
-        setStatus('status.caught', '捕まった！');
         endGame('caught');
         return;
       }
@@ -382,12 +384,8 @@
     }
 
     function startLoop(){
-      if (!stageReady || running) return;
+      if (!stageReady || running || finished || destroyed) return;
       running = true;
-      victoryGranted = false;
-      survivalAccumulator = 0;
-      remaining = baseDuration;
-      elapsed = 0;
       lastTs = 0;
       updateTimer();
       setStatus('status.start', '鬼ごっこ開始！矢印キー/WASDで移動');
@@ -398,6 +396,7 @@
     function stopLoop(){
       if (!running) return;
       running = false;
+      pressedKeys.clear();
       cancelAnimationFrame(raf);
       enableHostShortcuts();
       setStatus('status.paused', '一時停止中');
@@ -411,6 +410,7 @@
       }
       setStatus('status.loading', 'ステージ読み込み中…');
       dungeonApi.generateStage({ type: 'mixed', tilesX: 40, tilesY: 30, tileSize: 18 }).then((generated) => {
+        if (destroyed) return;
         stage = generated;
         configureStageMetrics();
         background = dungeonApi.renderStage(stage, { tileSize: stage.tileSize, showGrid: false });
@@ -422,16 +422,14 @@
         setStatus('status.ready', '準備完了！開始で鬼ごっこスタート');
         if (pendingStart) startLoop();
       }).catch(() => {
-        setStatus('status.stage_generation_failed', 'ステージ生成に失敗しました');
+        if (!destroyed) setStatus('status.stage_generation_failed', 'ステージ生成に失敗しました');
       });
     }
 
     function start(){
+      if (finished || destroyed) return;
       pendingStart = true;
-      if (stageReady){
-        resetEntities();
-        startLoop();
-      }
+      startLoop();
     }
 
     function stop(){
@@ -440,7 +438,8 @@
     }
 
     function destroy(){
-      stopLoop();
+      destroyed = true;
+      stop();
       detachLocaleListener();
       document.removeEventListener('keydown', keyDownHandler);
       document.removeEventListener('keyup', keyUpHandler);
@@ -452,7 +451,7 @@
     }
 
     function keyDownHandler(e){
-      if (e.repeat) return;
+      if (!running || e.repeat) return;
       const key = e.key.toLowerCase();
       if ([ 'arrowup','arrowdown','arrowleft','arrowright','w','a','s','d' ].includes(key)){
         e.preventDefault();

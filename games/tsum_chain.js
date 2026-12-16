@@ -41,6 +41,7 @@
 
     const board = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
     let running = false;
+    let pauseStarted = null;
     let detachLocale = localization && typeof localization.onChange === 'function'
       ? localization.onChange(() => {
           try { draw(); } catch {}
@@ -104,8 +105,8 @@
 
     function cellFromPoint(clientX, clientY){
       const rect = canvas.getBoundingClientRect();
-      const x = clientX - rect.left - PAD;
-      const y = clientY - rect.top - PAD - HEADER;
+      const x = (clientX - rect.left) * W / rect.width - PAD;
+      const y = (clientY - rect.top) * H / rect.height - PAD - HEADER;
       if (x < 0 || y < 0) return null;
       const cx = Math.floor(x / CELL);
       const cy = Math.floor(y / CELL);
@@ -151,6 +152,13 @@
       if (!isAdjacent(current, cell)) return;
       if (containsCell(selection, cell)) return;
       selection.push(cell);
+      draw();
+    }
+
+    function cancelSelection(){
+      pointerActive = false;
+      selection = [];
+      selectionColor = null;
       draw();
     }
 
@@ -497,15 +505,15 @@
 
     function start(){
       if (running) return;
-      resetBoard();
-      remaining = cfg.time;
-      totalCleared = 0;
-      comboLevel = 0;
-      lastClearTime = 0;
-      clearAnimations = [];
-      fallAnimations = [];
-      particles = [];
-      inputLocked = false;
+      if (remaining <= 0) return;
+      if (pauseStarted !== null){
+        const now = nowMs();
+        const pausedFor = Math.max(0, now - pauseStarted);
+        if (lastClearTime) lastClearTime += pausedFor;
+        for (const item of [...clearAnimations, ...fallAnimations]) item.start += pausedFor;
+        lastNow = now;
+        pauseStarted = null;
+      }
       running = true;
       addListeners();
       draw();
@@ -513,9 +521,11 @@
     }
 
     function stop(){
-      if (!running) return;
+      if (running) pauseStarted = nowMs();
       running = false;
       pointerActive = false;
+      selection = [];
+      selectionColor = null;
       stopTimer();
       removeListeners();
       draw();
@@ -535,6 +545,7 @@
       canvas.addEventListener('pointermove', updateSelection);
       canvas.addEventListener('pointerup', endSelection);
       canvas.addEventListener('pointerleave', endSelection);
+      canvas.addEventListener('pointercancel', cancelSelection);
     }
 
     function removeListeners(){
@@ -542,6 +553,7 @@
       canvas.removeEventListener('pointermove', updateSelection);
       canvas.removeEventListener('pointerup', endSelection);
       canvas.removeEventListener('pointerleave', endSelection);
+      canvas.removeEventListener('pointercancel', cancelSelection);
     }
 
     function getScore(){

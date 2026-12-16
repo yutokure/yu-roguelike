@@ -63,20 +63,20 @@
                         <tr>
                             <td>Move</td>
                             <td>Arrow keys</td>
-                            <td>Virtual pad / Flick</td>
+                            <td>Swipe the board in the direction of travel</td>
                             <td>Walk forward, backward, left, or right inside dungeons</td>
                         </tr>
                         <tr>
                             <td>Attack</td>
                             <td>Space key</td>
-                            <td>Tap the attack button</td>
+                            <td>Tap the player on the board</td>
                             <td>Attack in the facing direction; stepping onto an enemy tile also attacks</td>
                         </tr>
                         <tr>
                             <td>Inspect enemy</td>
                             <td>Click the enemy</td>
                             <td>Tap the enemy</td>
-                            <td>Displays predicted damage and opens the enemy status modal</td>
+                            <td>Displays predicted damage and stats for a visible enemy</td>
                         </tr>
                         <tr>
                             <td>Use item</td>
@@ -119,8 +119,7 @@
                     when you exceed the recommendation by five levels).</li>
                 <li>Treasure chests contain recovery items or permanent stat boosters. All loot is logged in the message history.</li>
                 <li>Click or tap an enemy to see detailed information, including estimated damage dealt and taken.</li>
-                <li>In dungeons with a recommended level of 300 or higher, satiety drops by 1 per turn. At 0 you take hunger
-                    damage equal to 10% of your max HP each turn, so replenish your gauge once it falls below 30%. If you
+                <li>In dungeons with a recommended level of 300 or higher, satiety drains while enemies remain (0.5 per action on Normal). At 0, hunger damage starts from 20% of effective maximum HP before modifiers. If you
                     exceed the recommendation by five or more levels, the satiety system is suppressed and neither drain nor
                     hunger damage occurs.</li>
             </ol>
@@ -230,15 +229,14 @@
                 <li>At the end of a run, a <strong>result overlay</strong> summarises your <em>Level (Start → End ±Δ)</em>,
                     <em>Total EXP Gained</em>, <em>Total Damage Taken</em>, and <em>Items Used</em>. If you were defeated, the
                     cause is displayed at the top.</li>
-                <li>Use <strong>Return to Base</strong> to go back to the selection screen. When the requirements are met, a
-                    <strong>Retry</strong> button appears so you can jump back into the same dungeon. The Esc key performs the
+                <li>Use <strong>Return to Base</strong> to go back to the selection screen. After defeat in normal exploration or Block Dimension, <strong>Retry</strong> starts the same dungeon from floor 1. The Esc key performs the
                     same action as Return to Base. You can also press Enter / Space while the button is focused.</li>
                 <li>Pressing <strong>Return</strong> on the toolbar ends the expedition early and takes you back to the selection
                     screen with restored HP.</li>
                 <li>If satiety drops below 20%, consider heading back before repeated hunger damage puts you at risk. Switching
                     potions to the Eat action ahead of time is another safe option. When you exceed the recommendation by five or
                     more levels, the system is suppressed so you can explore without hunger pressure.</li>
-                <li>On defeat you can restart immediately with the same stats using the Retry button.</li>
+                <li>Retry keeps persistent progression, but does not resume the previous run.</li>
             </ul>
             <p class="small-note">All values shown on the result overlay are auto-saved and exported under
                 <code>achievements.stats.core</code> (e.g., total damage taken, total items used). See
@@ -266,15 +264,16 @@
                     <tbody>
                         <tr>
                             <td>HP 30% Potion</td>
-                            <td>Restores 30% of max HP. Satiety +15.</td>
+                            <td>The heal action restores HP based on 30% of effective maximum HP.</td>
                             <td>
                                 <ul>
                                     <li><strong>Drink:</strong> Recovers HP immediately.</li>
-                                    <li><strong>Offer:</strong> Converts the potion into SP and MiniExp multipliers.</li>
-                                    <li><strong>Eat:</strong> Restores HP and satiety simultaneously. Unlocked from recommended level 300.</li>
+                                    <li><strong>Offer:</strong> After SP unlocks, adds up to 2.5 SP from the Items panel.</li>
+                                    <li><strong>Eat:</strong> Restores only satiety, based on 25% of its maximum, when the satiety system is active.</li>
+                                    <li><strong>Throw:</strong> Targets an adjacent enemy in a domain that turns healing into damage. Damage starts from 30% of its maximum HP.</li>
                                 </ul>
                             </td>
-                            <td>Default: Drink when HP ≤ 50%. Eat when HP ≤ 70% &amp; Satiety ≤ 30% (after unlocking).</td>
+                            <td>When auto-use is on, healing takes priority at HP ≤ 30%. If satiety is active, eating can trigger when satiety is below 25.</td>
                         </tr>
                         <tr>
                             <td>Full Recovery Potion</td>

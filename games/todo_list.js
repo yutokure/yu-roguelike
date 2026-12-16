@@ -8,7 +8,6 @@
   const MAX_REWARD_WEIGHT = 99999999;
   const MAX_REWARD_KEY_LENGTH = 64;
   const MAX_LOG_ENTRIES = 500;
-  const DEFAULT_AUTO_NAMES = new Set(['名称未設定', 'Untitled']);
   const TASK_TYPE_SINGLE = 'single';
   const TASK_TYPE_REPEATABLE = 'repeatable';
 
@@ -357,7 +356,6 @@
 
   function loadPersistentState(defaultName = '名称未設定'){
     const fallbackName = typeof defaultName === 'string' && defaultName.trim() ? defaultName : '名称未設定';
-    DEFAULT_AUTO_NAMES.add(fallbackName);
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return [];
@@ -379,15 +377,10 @@
         const createdAt = Number.isFinite(item.createdAt) ? item.createdAt : Date.now();
         const completedAt = Number.isFinite(item.completedAt) ? item.completedAt : null;
         const status = item.status === 'completed' || item.status === 'failed' ? item.status : 'pending';
-        const persistedAutoName = item.autoName === true;
-        const inferredAutoName = !rawName && (DEFAULT_AUTO_NAMES.has(item.name) || DEFAULT_AUTO_NAMES.has(name));
-        const autoName = persistedAutoName || inferredAutoName;
+        const autoName = item.autoName === true || !rawName;
         const type = sanitizeTaskType(item.type);
         const achievedCountRaw = Number.isFinite(item.achievedCount) ? item.achievedCount : Number.isFinite(item.completedCount) ? item.completedCount : 0;
         const achievedCount = Math.max(0, Math.floor(achievedCountRaw));
-        if (autoName) {
-          DEFAULT_AUTO_NAMES.add(name);
-        }
         const rewards = sanitizeTaskRewards(item.rewards);
         return { id, name, memo, xp, xpRange, color, createdAt, completedAt, status, autoName, type, achievedCount, rewards };
       }).filter(Boolean);
@@ -558,7 +551,6 @@
     };
 
     let defaultTaskName = '名称未設定';
-    DEFAULT_AUTO_NAMES.add(defaultTaskName);
     const dateTimeOptions = { dateStyle: 'medium', timeStyle: 'short' };
     const headerDateOptions = { year: 'numeric', month: 'short', day: 'numeric', weekday: 'short' };
 
@@ -587,21 +579,10 @@
     function setDefaultTaskName(nextName){
       const sanitized = sanitizeString(nextName || '', '').slice(0, MAX_NAME).trim() || '名称未設定';
       if (sanitized === defaultTaskName) return false;
-      const previous = defaultTaskName;
       defaultTaskName = sanitized;
-      DEFAULT_AUTO_NAMES.add(sanitized);
-      if (previous) {
-        DEFAULT_AUTO_NAMES.add(previous);
-      }
       let mutated = false;
       state.tasks.forEach(task => {
-        if (task.autoName) {
-          if (task.name !== sanitized) {
-            task.name = sanitized;
-            mutated = true;
-          }
-        } else if (DEFAULT_AUTO_NAMES.has(task.name) && task.status !== undefined) {
-          task.autoName = true;
+        if (task.autoName && task.name !== sanitized) {
           task.name = sanitized;
           mutated = true;
         }
@@ -619,6 +600,7 @@
 
     const wrapper = document.createElement('div');
     wrapper.style.width = '100%';
+    wrapper.style.minWidth = '0';
     wrapper.style.height = '100%';
     wrapper.style.padding = '24px';
     wrapper.style.boxSizing = 'border-box';
@@ -662,7 +644,7 @@
     const formCard = document.createElement('form');
     formCard.className = 'todo-form';
     formCard.style.display = 'grid';
-    formCard.style.gridTemplateColumns = 'repeat(auto-fit, minmax(200px, 1fr))';
+    formCard.style.gridTemplateColumns = 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))';
     formCard.style.gap = '12px';
     formCard.style.background = '#f9fafb';
     formCard.style.padding = '16px';
@@ -722,6 +704,11 @@
 
     typeLabel.appendChild(typeLabelText);
     typeLabel.appendChild(typeSelect);
+    const typeHint = document.createElement('small');
+    typeHint.style.marginTop = '6px';
+    typeHint.id = 'todo-type-hint';
+    typeLabel.appendChild(typeHint);
+    typeSelect.setAttribute('aria-describedby', typeHint.id);
 
     const xpLabel = document.createElement('label');
     xpLabel.style.display = 'flex';
@@ -1610,7 +1597,7 @@
       }
       itemAmountTexts.length = 0;
       itemEntriesContainer.innerHTML = '';
-      refreshItemSelect(false);
+      refreshItemSelect(true);
     }
 
     function clearLootEntries(){
@@ -1623,7 +1610,7 @@
         removeNodeReference(lootWeightTextNodes, entry.weightText);
       }
       lootEntriesContainer.innerHTML = '';
-      refreshItemSelect(false);
+      refreshItemSelect(true);
     }
 
     const spRow = makeRewardRow();
@@ -1835,15 +1822,13 @@
       }
       state.tasks.forEach(task => {
         const rewards = ensureTaskRewards(task);
-        if (rewards.items?.entries){
-          rewards.items.entries.forEach(entry => {
-            if (entry?.key) ids.add(entry.key);
-          });
+        for (const entry of [...rewards.items.entries, ...rewards.items.lootTable.entries]){
+          if (entry.key) ids.add(entry.key);
         }
       });
-      itemEntryRows.forEach(entry => {
+      for (const entry of [...itemEntryRows, ...lootEntryRows]){
         if (entry.select?.value) ids.add(entry.select.value);
-      });
+      }
       return Array.from(ids).filter(Boolean);
     }
 
@@ -2088,7 +2073,7 @@
 
     const listsWrap = document.createElement('div');
     listsWrap.style.display = 'grid';
-    listsWrap.style.gridTemplateColumns = '1fr';
+    listsWrap.style.gridTemplateColumns = 'minmax(0, 1fr)';
     listsWrap.style.gap = '20px';
     listsWrap.style.flex = '1';
     listsWrap.style.minHeight = '0';
@@ -2157,40 +2142,48 @@
     wrapper.appendChild(listsWrap);
     wrapper.appendChild(logSection);
 
-    const resultOverlay = document.createElement('div');
-    resultOverlay.style.position = 'fixed';
-    resultOverlay.style.top = '0';
-    resultOverlay.style.left = '0';
-    resultOverlay.style.width = '0';
-    resultOverlay.style.height = '0';
-    resultOverlay.style.display = 'none';
-    resultOverlay.style.alignItems = 'center';
-    resultOverlay.style.justifyContent = 'center';
-    resultOverlay.style.background = 'rgba(15,23,42,0.78)';
-    resultOverlay.style.backdropFilter = 'blur(4px)';
-    resultOverlay.style.zIndex = '9999';
-    resultOverlay.style.transition = 'opacity 0.3s ease';
-    resultOverlay.style.opacity = '0';
-    resultOverlay.setAttribute('role', 'dialog');
-    resultOverlay.setAttribute('aria-modal', 'true');
+    const resultOverlay = document.createElement('dialog');
+    resultOverlay.className = 'todo-result-dialog';
+    resultOverlay.setAttribute('aria-labelledby', 'todo-result-title');
+    Object.assign(resultOverlay.style, {
+      padding: '0',
+      border: 'none',
+      borderRadius: '18px',
+      width: 'min(520px, calc(100% - 24px))',
+      maxWidth: 'calc(100% - 24px)',
+      maxHeight: 'calc(100% - 24px)',
+      background: '#0f172a',
+      color: '#f8fafc',
+      overflow: 'hidden',
+      boxSizing: 'border-box'
+    });
+    const dialogStyle = document.createElement('style');
+    dialogStyle.textContent = '.todo-result-dialog::backdrop { background: rgba(15,23,42,.78); }';
+    wrapper.appendChild(dialogStyle);
 
     const resultPanel = document.createElement('div');
-    resultPanel.style.minWidth = '320px';
-    resultPanel.style.maxWidth = '520px';
-    resultPanel.style.background = 'linear-gradient(135deg, #0f172a, #1e293b)';
-    resultPanel.style.color = '#f8fafc';
-    resultPanel.style.borderRadius = '18px';
-    resultPanel.style.padding = '28px';
-    resultPanel.style.boxShadow = '0 24px 60px rgba(2,6,23,0.45)';
-    resultPanel.style.display = 'flex';
-    resultPanel.style.flexDirection = 'column';
-    resultPanel.style.gap = '14px';
-    resultPanel.style.transform = 'scale(0.94)';
-    resultPanel.style.transition = 'transform 0.3s ease, opacity 0.3s ease';
-    resultPanel.style.opacity = '0';
+    Object.assign(resultPanel.style, {
+      padding: 'clamp(14px, 4vw, 28px)',
+      maxHeight: 'calc(100dvh - 24px)',
+      boxSizing: 'border-box',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '12px'
+    });
+
+    const resultContent = document.createElement('div');
+    Object.assign(resultContent.style, {
+      minHeight: '0',
+      overflowY: 'auto',
+      overflowWrap: 'anywhere',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '12px'
+    });
 
     const resultTitle = document.createElement('div');
-    resultTitle.style.fontSize = '28px';
+    resultTitle.id = 'todo-result-title';
+    resultTitle.style.fontSize = 'clamp(20px, 5vw, 28px)';
     resultTitle.style.fontWeight = '700';
     resultTitle.style.textAlign = 'center';
 
@@ -2215,6 +2208,7 @@
     resultActions.style.display = 'flex';
     resultActions.style.justifyContent = 'center';
     resultActions.style.marginTop = '4px';
+    resultActions.style.flexShrink = '0';
 
     const resultCloseButton = document.createElement('button');
     resultCloseButton.type = 'button';
@@ -2230,129 +2224,41 @@
 
     resultActions.appendChild(resultCloseButton);
 
-    resultPanel.appendChild(resultTitle);
-    resultPanel.appendChild(resultXpLine);
-    resultPanel.appendChild(resultLevelLine);
-    resultPanel.appendChild(resultRewardsWrap);
-    resultPanel.appendChild(resultActions);
+    resultContent.append(resultTitle, resultXpLine, resultLevelLine, resultRewardsWrap);
+    resultPanel.append(resultContent, resultActions);
     resultOverlay.appendChild(resultPanel);
-
+    wrapper.appendChild(resultOverlay);
     root.appendChild(wrapper);
 
-    const overlayDoc = root?.ownerDocument || (typeof document !== 'undefined' ? document : null);
-    const overlayMountTarget = overlayDoc?.body || wrapper;
-    const overlayWindow = overlayDoc?.defaultView || (typeof window !== 'undefined' ? window : null);
-    if (overlayMountTarget && overlayMountTarget !== wrapper) {
-      overlayMountTarget.appendChild(resultOverlay);
-    } else {
-      wrapper.appendChild(resultOverlay);
-    }
-
-    const updateResultOverlayBounds = () => {
-      if (!resultOverlay) return;
-
-      const overlayParent = resultOverlay.parentNode;
-      const viewportWidth = overlayWindow?.innerWidth
-        ?? overlayDoc?.documentElement?.clientWidth
-        ?? overlayDoc?.body?.clientWidth
-        ?? 0;
-      const viewportHeight = overlayWindow?.innerHeight
-        ?? overlayDoc?.documentElement?.clientHeight
-        ?? overlayDoc?.body?.clientHeight
-        ?? 0;
-
-      if (overlayParent && overlayDoc && overlayParent === overlayDoc.body && viewportWidth && viewportHeight){
-        resultOverlay.style.top = '0px';
-        resultOverlay.style.left = '0px';
-        resultOverlay.style.width = `${viewportWidth}px`;
-        resultOverlay.style.height = `${viewportHeight}px`;
-        return;
-      }
-
-      if (!root || !root.getBoundingClientRect) return;
-
-      const rect = root.getBoundingClientRect();
-      const top = Math.max(rect.top, 0);
-      const left = Math.max(rect.left, 0);
-      const rightLimit = viewportWidth ? Math.min(rect.right, viewportWidth) : rect.right;
-      const bottomLimit = viewportHeight ? Math.min(rect.bottom, viewportHeight) : rect.bottom;
-      const width = Math.max((rightLimit - left), 0);
-      const height = Math.max((bottomLimit - top), 0);
-
-      resultOverlay.style.top = `${top}px`;
-      resultOverlay.style.left = `${left}px`;
-      resultOverlay.style.width = `${width}px`;
-      resultOverlay.style.height = `${height}px`;
-    };
-
-    let overlayResizeObserver = null;
-    let detachResultOverlayTracking = null;
-
-    function startResultOverlayTracking(){
-      if (detachResultOverlayTracking) return;
-      const passiveOptions = { passive: true };
-      if (overlayWindow && typeof overlayWindow.addEventListener === 'function'){
-        overlayWindow.addEventListener('scroll', updateResultOverlayBounds, passiveOptions);
-        overlayWindow.addEventListener('resize', updateResultOverlayBounds);
-      }
-      if (root && typeof root.addEventListener === 'function'){
-        root.addEventListener('scroll', updateResultOverlayBounds, passiveOptions);
-      }
-      if (typeof ResizeObserver === 'function' && root){
-        overlayResizeObserver = new ResizeObserver(() => updateResultOverlayBounds());
-        try {
-          overlayResizeObserver.observe(root);
-        } catch {
-          overlayResizeObserver = null;
-        }
-      }
-      updateResultOverlayBounds();
-      detachResultOverlayTracking = () => {
-        if (overlayWindow && typeof overlayWindow.removeEventListener === 'function'){
-          overlayWindow.removeEventListener('scroll', updateResultOverlayBounds);
-          overlayWindow.removeEventListener('resize', updateResultOverlayBounds);
-        }
-        if (root && typeof root.removeEventListener === 'function'){
-          root.removeEventListener('scroll', updateResultOverlayBounds);
-        }
-        if (overlayResizeObserver){
-          overlayResizeObserver.disconnect();
-          overlayResizeObserver = null;
-        }
-        detachResultOverlayTracking = null;
-      };
-    }
-
-    function stopResultOverlayTracking(){
-      if (typeof detachResultOverlayTracking === 'function'){
-        detachResultOverlayTracking();
-      }
-    }
-
     let logEmptyText = '記録はまだありません。';
-    function hideResultOverlay({ immediate = false } = {}){
-      if (resultOverlay.style.display === 'none') return;
-      if (immediate){
-        resultOverlay.style.display = 'none';
-        stopResultOverlayTracking();
-        return;
+    let resultFocus = null;
+    function hideResultOverlay({ restoreFocus = true } = {}){
+      if (!resultOverlay.open) return;
+      resultOverlay.close();
+      if (restoreFocus && resultFocus){
+        const achieved = resultFocus.action === 'achieved';
+        const list = achieved ? pendingList : completedList;
+        const title = achieved ? pendingTitle : completedTitle;
+        const card = [...list.children].find(child => child.dataset.todoTaskId === resultFocus.taskId);
+        const button = card?.querySelector(`[data-todo-action="${achieved ? 'achieve' : 'edit'}"]`);
+        if (button && list.style.display !== 'none') button.focus();
+        else title.focus();
       }
-      resultOverlay.style.opacity = '0';
-      resultPanel.style.transform = 'scale(0.94)';
-      resultPanel.style.opacity = '0';
-      setTimeout(() => {
-        resultOverlay.style.display = 'none';
-        stopResultOverlayTracking();
-      }, 320);
+      resultFocus = null;
     }
 
-    resultCloseButton.addEventListener('click', () => {
+    resultCloseButton.addEventListener('click', () => hideResultOverlay());
+    resultOverlay.addEventListener('cancel', (event) => {
+      event.preventDefault();
       hideResultOverlay();
     });
-    resultCloseButton.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape'){
+    resultOverlay.addEventListener('keydown', (event) => {
+      if (event.key === 'Tab'){
         event.preventDefault();
-        hideResultOverlay();
+        resultCloseButton.focus();
+      } else if (event.key === 'PageDown' || event.key === 'PageUp'){
+        event.preventDefault();
+        resultContent.scrollTop += event.key === 'PageDown' ? resultContent.clientHeight : -resultContent.clientHeight;
       }
     });
 
@@ -2385,7 +2291,7 @@
         if (xpAmount < 0) return `-${formatNumber(Math.abs(xpAmount), { maximumFractionDigits: 0 })}`;
         return '+0';
       })();
-      resultXpLine.textContent = translate('games.todoList.result.xp', '獲得経験値 {amount}', { amount: xpFormatted });
+      resultXpLine.textContent = translate('games.todoList.result.xp', '経験値の変化 {amount}', { amount: xpFormatted });
 
       const beforeLevel = Number.isFinite(config?.beforeLevel) ? config.beforeLevel : null;
       const afterLevel = Number.isFinite(config?.afterLevel) ? config.afterLevel : null;
@@ -2429,8 +2335,8 @@
         : [];
       if (Number.isFinite(rewards.spAmount) && rewards.spAmount !== 0){
         const spSigned = rewards.spAmount > 0
-          ? `+${formatNumber(rewards.spAmount, { maximumFractionDigits: 0 })}`
-          : `-${formatNumber(Math.abs(rewards.spAmount), { maximumFractionDigits: 0 })}`;
+          ? `+${formatNumber(rewards.spAmount, { maximumFractionDigits: 2 })}`
+          : `-${formatNumber(Math.abs(rewards.spAmount), { maximumFractionDigits: 2 })}`;
         lines.push(translate('games.todoList.result.sp', 'SP：{amount}', { amount: spSigned }));
       }
       if (gainedItems.length){
@@ -2475,14 +2381,18 @@
             amount: amountText,
             chance: chanceText
           }));
-        } else if (rewards.loot.attempted) {
+        } else if (!rewards.loot.unapplied && rewards.loot.attempted) {
           lines.push(translate('games.todoList.result.lootFailure', '抽選失敗（確率 {chance}%）', { chance: chanceText }));
         }
       }
 
+      if (rewards.unapplied){
+        lines.push(translate('games.todoList.result.unapplied', '設定した報酬・没収の一部または全部は反映されませんでした。'));
+      }
+
       if (lines.length){
         const header = document.createElement('div');
-        header.textContent = translate('games.todoList.result.rewardsHeader', '獲得');
+        header.textContent = translate('games.todoList.result.rewardsHeader', '追加報酬・没収の結果');
         header.style.fontWeight = '600';
         header.style.fontSize = '15px';
         resultRewardsWrap.appendChild(header);
@@ -2493,20 +2403,10 @@
         });
       }
 
-      startResultOverlayTracking();
-      updateResultOverlayBounds();
-      resultOverlay.style.display = 'flex';
-      requestAnimationFrame(() => {
-        updateResultOverlayBounds();
-        resultOverlay.style.opacity = '1';
-        resultPanel.style.transform = 'scale(1)';
-        resultPanel.style.opacity = '1';
-        try {
-          resultCloseButton.focus({ preventScroll: true });
-        } catch {
-          resultCloseButton.focus();
-        }
-      });
+      resultFocus = { taskId: config.taskId, action };
+      if (!resultOverlay.open) resultOverlay.showModal();
+      resultContent.scrollTop = 0;
+      resultCloseButton.focus({ preventScroll: true });
     }
 
     function renderLogs(){
@@ -2604,7 +2504,7 @@
       setFormMode('edit');
       refreshPassiveOrbSelect(false);
       refreshItemSelect(false);
-      nameInput.value = task.autoName ? '' : task.name;
+      nameInput.value = task.name;
       typeSelect.value = sanitizeTaskType(task.type);
       xpInput.value = String(task.xp);
       if (task.xpRange && task.xpRange.enabled){
@@ -2731,7 +2631,7 @@
       const pendingCount = state.tasks.filter(t => t.status === 'pending').length;
       const completedCount = state.tasks.filter(t => t.status !== 'pending').length;
       const totalAchievements = state.tasks.reduce((sum, task) => sum + (task.type === TASK_TYPE_REPEATABLE ? task.achievedCount || 0 : 0), 0);
-      stats.textContent = translate('games.todoList.header.stats', '未完了: {pending}件 / 完了: {completed}件 / 達成: {achievements}回', {
+      stats.textContent = translate('games.todoList.header.stats', '未完了: {pending}件 / 終了: {completed}件 / 達成: {achievements}回', {
         pending: formatNumber(pendingCount, { maximumFractionDigits: 0 }),
         completed: formatNumber(completedCount, { maximumFractionDigits: 0 }),
         achievements: formatNumber(totalAchievements, { maximumFractionDigits: 0 })
@@ -2756,7 +2656,7 @@
 
       if (done.length === 0){
         const empty = document.createElement('div');
-        empty.textContent = translate('games.todoList.sections.emptyCompleted', '完了したToDoはまだありません。');
+        empty.textContent = translate('games.todoList.sections.emptyCompleted', '終了したToDoはまだありません。');
         empty.style.color = '#9ca3af';
         empty.style.fontSize = '14px';
         completedList.appendChild(empty);
@@ -2784,14 +2684,15 @@
       })();
       subtitle.textContent = translate('games.todoList.header.today', () => headerDateText, { date: headerDateText });
 
-      nameLabelText.textContent = translate('games.todoList.form.name', '名前');
+      nameLabelText.textContent = translate('games.todoList.form.name', '名前（必須）');
       nameInput.placeholder = translate('games.todoList.form.namePlaceholder', '例: 日次レポートを送信');
 
       typeLabelText.textContent = translate('games.todoList.form.type', 'タイプ');
       typeOptionSingle.textContent = translate('games.todoList.form.typeSingle', '単発');
       typeOptionRepeatable.textContent = translate('games.todoList.form.typeRepeatable', '繰り返し');
+      typeHint.textContent = translate('games.todoList.form.typeHint', '繰り返し：達成は記録して継続。完了・失敗はタスクを終了。');
 
-      xpLabelText.textContent = translate('games.todoList.form.xp', 'EXP変化量（マイナスで没収）');
+      xpLabelText.textContent = translate('games.todoList.form.xp', '達成・完了時のEXP増減（失敗時は変化なし）');
       rewardsTitle.textContent = translate('games.todoList.form.rewards.title', '追加報酬');
       passiveEnableText.textContent = translate('games.todoList.form.rewards.passiveOrb.label', 'パッシブオーブ');
       passiveSelectPlaceholderText = translate('games.todoList.form.rewards.passiveOrb.selectPlaceholder', 'パッシブオーブを選択');
@@ -2841,7 +2742,7 @@
       resultCloseButton.setAttribute('aria-label', resultCloseText);
 
       pendingSectionControls.setLabel(translate('games.todoList.sections.pending', '未完了タスク'));
-      completedSectionControls.setLabel(translate('games.todoList.sections.completed', '完了済みタスク'));
+      completedSectionControls.setLabel(translate('games.todoList.sections.completed', '終了済みタスク'));
 
       logTitle.textContent = translate('games.todoList.log.title', '達成・完了ログ');
       logEmptyText = translate('games.todoList.log.empty', '記録はまだありません。');
@@ -2919,7 +2820,9 @@
     function renderTaskCard(task){
       const rewards = ensureTaskRewards(task);
       const card = document.createElement('div');
+      card.dataset.todoTaskId = task.id;
       card.style.display = 'flex';
+      card.style.minWidth = '0';
       card.style.gap = '16px';
       card.style.alignItems = 'stretch';
       card.style.padding = '16px';
@@ -2929,12 +2832,14 @@
       card.style.boxShadow = '0 6px 20px rgba(15,23,42,0.08)';
 
       const colorBar = document.createElement('div');
-      colorBar.style.width = '6px';
+      colorBar.style.flex = '0 0 6px';
       colorBar.style.borderRadius = '4px';
       colorBar.style.background = task.color;
 
       const body = document.createElement('div');
       body.style.flex = '1';
+      body.style.minWidth = '0';
+      body.style.overflowWrap = 'anywhere';
       body.style.display = 'flex';
       body.style.flexDirection = 'column';
       body.style.gap = '6px';
@@ -2944,12 +2849,14 @@
       titleRow.style.alignItems = 'center';
       titleRow.style.gap = '8px';
       titleRow.style.justifyContent = 'space-between';
+      titleRow.style.flexWrap = 'wrap';
 
       const name = document.createElement('div');
       name.textContent = task.name;
       name.style.fontSize = '16px';
       name.style.fontWeight = '600';
-      name.style.flexGrow = '1';
+      name.style.flex = '1 1 80px';
+      name.style.minWidth = '0';
 
       function makeChip(text, background, textColor){
         const chip = document.createElement('span');
@@ -3032,6 +2939,7 @@
       memo.textContent = task.memo || translate('games.todoList.task.memoEmpty', 'メモなし');
       memo.style.fontSize = '14px';
       memo.style.color = '#4b5563';
+      memo.style.whiteSpace = 'pre-wrap';
 
       const meta = document.createElement('div');
       meta.style.display = 'flex';
@@ -3046,7 +2954,7 @@
       meta.appendChild(createdLabel);
       if (task.completedAt){
         const completedLabel = document.createElement('span');
-        completedLabel.textContent = translate('games.todoList.task.completedAt', '完了: {date}', {
+        completedLabel.textContent = translate('games.todoList.task.completedAt', '終了: {date}', {
           date: formatDate(task.completedAt, getI18n(), dateTimeOptions)
         });
         meta.appendChild(completedLabel);
@@ -3091,6 +2999,7 @@
       const actions = document.createElement('div');
       actions.style.display = 'flex';
       actions.style.flexDirection = 'column';
+      actions.style.flexShrink = '0';
       actions.style.justifyContent = 'center';
       actions.style.gap = '8px';
 
@@ -3116,6 +3025,7 @@
         card.style.borderColor = '#ef4444';
         if (task.type === TASK_TYPE_REPEATABLE){
           const achieveBtn = makeButton(translate('games.todoList.task.actions.achieve', '達成'), { background: '#34d399', text: '#064e3b' }, () => achieveTask(task.id));
+          achieveBtn.dataset.todoAction = 'achieve';
           actions.appendChild(achieveBtn);
         }
         const completeBtn = makeButton(translate('games.todoList.task.actions.complete', '完了'), { background: '#22c55e', text: '#064e3b' }, () => markTask(task.id, 'completed'));
@@ -3132,6 +3042,7 @@
         name.style.color = '#4b5563';
         memo.style.color = '#6b7280';
         const editBtn = makeButton(translate('games.todoList.task.actions.edit', '編集'), { background: '#bfdbfe', text: '#1d4ed8' }, () => { fillForm(task); nameInput.focus(); });
+        editBtn.dataset.todoAction = 'edit';
         const deleteBtn = makeButton(translate('games.todoList.task.actions.delete', '削除'), { background: '#e5e7eb', text: '#4b5563' }, () => deleteTask(task.id));
         actions.appendChild(editBtn);
         actions.appendChild(deleteBtn);
@@ -3143,11 +3054,16 @@
       return card;
     }
 
+    function clampSignedReward(value){
+      return clampRewardAmount(value, { min: -MAX_REWARD_AMOUNT, max: MAX_REWARD_AMOUNT });
+    }
+
     function applyTaskRewards(task, meta){
       const rewards = ensureTaskRewards(task);
       const result = {
         xp: 0,
         sp: 0,
+        unapplied: false,
         items: { gained: [], removed: [] },
         passiveOrbs: { gained: [], removed: [] },
         loot: {
@@ -3162,76 +3078,58 @@
       const resolvedXp = resolveRandomValue(task.xp, task.xpRange, clampXp, useRandom);
       if (resolvedXp !== 0 && typeof awardXp === 'function'){
         try {
-          const gained = awardXp(resolvedXp, meta);
-          const numeric = Number(gained);
-          if (Number.isFinite(numeric)){
-            result.xp = numeric;
-          } else if (Number.isFinite(resolvedXp)){
-            result.xp = resolvedXp;
-          }
-        } catch {
-          result.xp = resolvedXp;
-        }
-      } else if (Number.isFinite(resolvedXp)){
-        result.xp = resolvedXp;
+          const applied = awardXp(resolvedXp, meta);
+          if (Number.isFinite(applied)) result.xp = applied;
+        } catch {}
       }
+      if (result.xp !== resolvedXp) result.unapplied = true;
 
-      if (playerApi && rewards.sp.enabled && typeof playerApi.adjustSp === 'function'){
-        const spAmount = resolveRandomValue(rewards.sp.amount, rewards.sp.range, (value) => clampRewardAmount(value, {
-          min: -MAX_REWARD_AMOUNT,
-          max: MAX_REWARD_AMOUNT
-        }), useRandom);
-        if (spAmount !== 0){
+      if (rewards.sp.enabled){
+        const amount = resolveRandomValue(rewards.sp.amount, rewards.sp.range, clampSignedReward, useRandom);
+        if (amount !== 0){
           try {
-            playerApi.adjustSp(spAmount, { source: 'todo_list', reason: meta?.type || 'todo_list' });
-            result.sp = spAmount;
+            const applied = playerApi?.adjustSp?.(amount, { source: 'todo_list', reason: meta?.type || 'todo_list' });
+            if (Number.isFinite(applied)) result.sp = applied;
           } catch {}
+          if (result.sp !== amount) result.unapplied = true;
         }
       }
 
-      const itemPositives = {};
-      const itemNegatives = {};
-      if (playerApi && rewards.items.enabled && Array.isArray(rewards.items.entries)){
-        rewards.items.entries.forEach(entry => {
-          const key = entry?.key;
-          if (!key) return;
-          const amount = resolveRandomValue(entry.amount, entry.range, (value) => clampRewardAmount(value, {
-            min: -MAX_REWARD_AMOUNT,
-            max: MAX_REWARD_AMOUNT
-          }), useRandom);
-          if (amount === 0) return;
-          if (amount > 0){
-            itemPositives[key] = (itemPositives[key] || 0) + amount;
-            result.items.gained.push({ key, amount });
-          } else {
-            itemNegatives[key] = (itemNegatives[key] || 0) + amount;
-            result.items.removed.push({ key, amount: Math.abs(amount) });
-          }
-        });
+      const itemPositives = Object.create(null);
+      const itemNegatives = Object.create(null);
+      if (rewards.items.enabled){
+        for (const entry of rewards.items.entries){
+          const amount = resolveRandomValue(entry.amount, entry.range, clampSignedReward, useRandom);
+          if (amount === 0) continue;
+          const batch = amount > 0 ? itemPositives : itemNegatives;
+          batch[entry.key] = (batch[entry.key] || 0) + amount;
+        }
       }
 
-      if (playerApi && rewards.passiveOrbs.enabled && Array.isArray(rewards.passiveOrbs.entries) && typeof playerApi.awardPassiveOrb === 'function'){
-        rewards.passiveOrbs.entries.forEach(entry => {
-          const orbId = entry?.orbId;
-          if (!orbId) return;
-          const amount = resolveRandomValue(entry.amount, entry.range, (value) => clampRewardAmount(value, {
-            min: -MAX_REWARD_AMOUNT,
-            max: MAX_REWARD_AMOUNT
-          }), useRandom);
-          if (amount === 0) return;
+      if (rewards.passiveOrbs.enabled && rewards.passiveOrbs.entries.length){
+        const counts = { ...capturePlayerSnapshot()?.inventory?.passiveOrbs };
+        for (const entry of rewards.passiveOrbs.entries){
+          const { orbId } = entry;
+          const amount = resolveRandomValue(entry.amount, entry.range, clampSignedReward, useRandom);
+          if (amount === 0) continue;
+          let applied = 0;
           try {
-            playerApi.awardPassiveOrb(orbId, amount, { source: meta?.type || 'todo_list' });
-            if (amount > 0){
-              result.passiveOrbs.gained.push({ orbId, amount });
-            } else {
-              result.passiveOrbs.removed.push({ orbId, amount: Math.abs(amount) });
+            const response = playerApi?.awardPassiveOrb?.(orbId, amount, { source: meta?.type || 'todo_list' });
+            // The host reports the requested orb delta, but count reflects the zero floor.
+            if (Number.isFinite(response?.count) && Number.isFinite(counts[orbId])){
+              applied = response.count - counts[orbId];
+              counts[orbId] = response.count;
             }
           } catch {}
-        });
+          if (applied > 0) result.passiveOrbs.gained.push({ orbId, amount: applied });
+          else if (applied < 0) result.passiveOrbs.removed.push({ orbId, amount: -applied });
+          if (applied !== amount) result.unapplied = true;
+        }
       }
 
       const lootConfig = rewards.items?.lootTable;
-      if (lootConfig && lootConfig.enabled && Array.isArray(lootConfig.entries) && lootConfig.entries.length){
+      let lootSelection = null;
+      if (rewards.items.enabled && lootConfig?.enabled && lootConfig.entries.length){
         result.loot.attempted = true;
         const chance = Math.max(0, Math.min(100, Number(lootConfig.dropChance) || 0));
         if (useRandom() * 100 < chance){
@@ -3260,27 +3158,41 @@
                 max: MAX_REWARD_AMOUNT
               }), useRandom);
               if (amount > 0){
-                result.loot.dropped = true;
-                result.loot.entry = { key: chosen.key, amount };
+                lootSelection = { key: chosen.key, amount };
                 itemPositives[chosen.key] = (itemPositives[chosen.key] || 0) + amount;
-                result.items.gained.push({ key: chosen.key, amount });
               }
             }
           }
         }
       }
 
-      if (playerApi && Object.keys(itemPositives).length && typeof playerApi.awardItems === 'function'){
+      function applyItems(batch, handler, entries, sign){
+        const requests = Object.entries(batch);
+        if (!requests.length) return {};
+        let applied;
         try {
-          playerApi.awardItems(itemPositives, { allowNegative: false });
+          // A ToDo confiscation can remove existing stock but must not create debt.
+          applied = handler?.call(playerApi, batch, { allowNegative: false });
         } catch {}
+        for (const [key, requested] of requests){
+          const delta = applied?.[key];
+          if (Number.isFinite(delta) && delta * sign > 0) entries.push({ key, amount: Math.abs(delta) });
+          if (delta !== requested) result.unapplied = true;
+        }
+        return applied || {};
       }
-      if (playerApi && Object.keys(itemNegatives).length){
-        const handler = typeof playerApi.adjustItems === 'function' ? playerApi.adjustItems : playerApi.awardItems;
-        if (typeof handler === 'function'){
-          try {
-            handler(itemNegatives, { allowNegative: true });
-          } catch {}
+
+      const gained = applyItems(itemPositives, playerApi?.awardItems, result.items.gained, 1);
+      applyItems(itemNegatives, playerApi?.adjustItems || playerApi?.awardItems, result.items.removed, -1);
+      if (lootSelection){
+        const { key, amount } = lootSelection;
+        const regular = itemPositives[key] - amount;
+        const applied = Math.min(amount, Math.max(0, (gained[key] || 0) - regular));
+        if (applied > 0){
+          result.loot.dropped = true;
+          result.loot.entry = { key, amount: applied };
+        } else {
+          result.loot.unapplied = true;
         }
       }
 
@@ -3317,6 +3229,7 @@
         recordLogEntry(task, 'completed');
         showResultOverlay({
           name: task.name,
+          taskId: task.id,
           action: 'completed',
           xp: xpGained,
           beforeLevel: before?.level,
@@ -3327,7 +3240,8 @@
             passiveOrbs: rewardResult?.passiveOrbs?.gained,
             removedPassiveOrbs: rewardResult?.passiveOrbs?.removed,
             spAmount: rewardResult?.sp || 0,
-            loot: rewardResult?.loot
+            loot: rewardResult?.loot,
+            unapplied: rewardResult?.unapplied
           }
         });
       }
@@ -3352,6 +3266,7 @@
       recordLogEntry(task, 'achieved');
       showResultOverlay({
         name: task.name,
+        taskId: task.id,
         action: 'achieved',
         xp: xpGained,
         beforeLevel: before?.level,
@@ -3362,7 +3277,8 @@
           passiveOrbs: rewardResult?.passiveOrbs?.gained,
           removedPassiveOrbs: rewardResult?.passiveOrbs?.removed,
           spAmount: rewardResult?.sp || 0,
-          loot: rewardResult?.loot
+          loot: rewardResult?.loot,
+          unapplied: rewardResult?.unapplied
         }
       });
       updateStats();
@@ -3371,9 +3287,7 @@
 
     formCard.addEventListener('submit', (event) => {
       event.preventDefault();
-      const rawName = sanitizeString(nameInput.value || '', '').slice(0, MAX_NAME).trim();
-      const isAutoName = !rawName;
-      const name = isAutoName ? defaultTaskName : rawName;
+      const name = sanitizeString(nameInput.value || '', '').slice(0, MAX_NAME).trim();
       if (!name){
         alert(translate('games.todoList.dialogs.requireName', '名前を入力してください。'));
         nameInput.focus();
@@ -3394,8 +3308,8 @@
         if (!task){
           resetForm();
         } else {
+          task.autoName = task.autoName && task.name === name;
           task.name = name;
-          task.autoName = isAutoName;
           task.type = type;
           task.xp = xp;
           task.xpRange = sanitizeRandomRange(xpRangeRaw, clampXp, xp);
@@ -3410,7 +3324,7 @@
         state.tasks.push({
           id,
           name,
-          autoName: isAutoName,
+          autoName: false,
           memo,
           xp,
           xpRange: sanitizeRandomRange(xpRangeRaw, clampXp, xp),
@@ -3467,10 +3381,7 @@
         detachDocumentLocale();
         detachDocumentLocale = null;
       }
-      hideResultOverlay({ immediate: true });
-      if (resultOverlay.parentNode){
-        resultOverlay.parentNode.removeChild(resultOverlay);
-      }
+      hideResultOverlay({ restoreFocus: false });
       root.removeChild(wrapper);
     }
 

@@ -1040,7 +1040,7 @@
 
     function awardBufferedXp(value){
       const xp = Math.round(value * difficultyCfg.bonusXp);
-      if (xp > 0) {
+      if (running && xp > 0) {
         awardXp(xp);
       }
     }
@@ -1553,11 +1553,9 @@
       issueMoveCommand({ x, y });
     });
 
-    window.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') {
-        cancelPlacement();
-      }
-    });
+    function handleKeydown(event){
+      if (event.key === 'Escape') cancelPlacement();
+    }
 
     function updateSelectionPanels(){
       describeSelection();
@@ -2214,11 +2212,15 @@
       });
     }
 
-    let lastTime = performance.now();
+    let running = false;
+    let destroyed = false;
+    let rafId = null;
+    let lastTime = 0;
     const step = 1 / 60;
     let accumulator = 0;
 
     function frame(now){
+      if (!running) return;
       const delta = Math.min(0.1, (now - lastTime) / 1000);
       lastTime = now;
       accumulator += delta;
@@ -2227,10 +2229,27 @@
         accumulator -= step;
       }
       draw();
-      requestAnimationFrame(frame);
+      rafId = requestAnimationFrame(frame);
     }
 
-    requestAnimationFrame(frame);
+    function start(){
+      if (running || destroyed) return;
+      running = true;
+      container.inert = false;
+      lastTime = performance.now();
+      window.addEventListener('keydown', handleKeydown);
+      rafId = requestAnimationFrame(frame);
+    }
+
+    function stop(){
+      if (!running) return;
+      running = false;
+      container.inert = true;
+      cancelAnimationFrame(rafId);
+      rafId = null;
+      window.removeEventListener('keydown', handleKeydown);
+      dragStart = dragRect = null;
+    }
 
     applyLocalization();
     if (localization && typeof localization.onChange === 'function') {
@@ -2242,7 +2261,12 @@
     }
 
     return {
+      start,
+      stop,
       destroy(){
+        if (destroyed) return;
+        destroyed = true;
+        stop();
         if (container && container.parentNode) {
           container.parentNode.removeChild(container);
         }

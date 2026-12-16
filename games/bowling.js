@@ -469,7 +469,8 @@
       let direction = 1;
       let lastTime = 0;
       function step(now){
-        if(!slider._animating) return;
+        animationId = 0;
+        if(!slider._animating || !running) return;
         if(!lastTime) lastTime = now;
         const dt = (now - lastTime) / 1000;
         lastTime = now;
@@ -491,10 +492,16 @@
           slider.refresh();
           animationId = requestAnimationFrame(step);
         },
-        stop(quantize = true){
+        pause(){
           if(animationId){ cancelAnimationFrame(animationId); animationId = 0; }
-          slider._animating = false;
           lastTime = 0;
+        },
+        resume(){
+          if(slider._animating && !animationId) animationId = requestAnimationFrame(step);
+        },
+        stop(quantize = true){
+          this.pause();
+          slider._animating = false;
           if(!quantize){ slider.refresh(); return undefined; }
           const stepped = clamp(Math.round(Number(slider.input.value) / slider.step) * slider.step, slider.min, slider.max);
           slider.input.value = String(stepped);
@@ -733,6 +740,11 @@
       setThrowState({ mode: 'idle' });
     }
 
+    function scheduleCpuThrow(){
+      if(!running || ended || turn !== 'cpu' || cpuTimeout) return;
+      cpuTimeout = setTimeout(cpuThrow, 800 + Math.random()*500);
+    }
+
     function nextTurn(){
       updateTotals();
       if(frameComplete(turn === 'player' ? playerFrames : cpuFrames, frameIndex)){
@@ -740,8 +752,7 @@
           turn = 'cpu';
           setStatus('frameCpu', { frame: frameIndex+1 });
           throwBtn.disabled = true;
-          if(cpuTimeout){ clearTimeout(cpuTimeout); }
-          cpuTimeout = setTimeout(cpuThrow, 800 + Math.random()*500);
+          scheduleCpuThrow();
         } else {
           if(frameComplete(cpuFrames, frameIndex)){
             frameIndex++;
@@ -758,13 +769,15 @@
           setStatus('remainingPins', { count: remaining });
           throwBtn.disabled = false;
           setThrowState({ mode: 'idle' });
+        } else {
+          scheduleCpuThrow();
         }
       }
     }
 
     function cpuThrow(){
       if(cpuTimeout){ clearTimeout(cpuTimeout); cpuTimeout = 0; }
-      if(ended || frameIndex >= 10) return;
+      if(!running || ended || turn !== 'cpu' || frameIndex >= 10) return;
       const pinsLeft = pinsStandingFor(cpuFrames, frameIndex);
       const decision = cpuDecision();
       const knocked = evaluateShot(decision.aim, decision.curve, decision.power, pinsLeft, cfg.cpuVariance);
@@ -789,11 +802,20 @@
       nextTurn();
     }
 
-    function start(){ if(running || ended) return; ensureRunning(); setStatus('framePlayer', { frame: frameIndex+1 }); }
+    function start(){
+      resetBtn.disabled = false;
+      if(running || ended) return;
+      ensureRunning();
+      throwBtn.disabled = turn !== 'player';
+      if(turn === 'cpu') scheduleCpuThrow();
+      else if(selectionStage) oscillators[selectionStage].resume();
+    }
     function stop(){
       running = false;
       if(cpuTimeout){ clearTimeout(cpuTimeout); cpuTimeout = 0; }
-      cancelSelection();
+      if(selectionStage) oscillators[selectionStage].pause();
+      throwBtn.disabled = true;
+      resetBtn.disabled = true;
       shortcuts?.enableKey?.('r');
     }
     function destroy(){
@@ -861,7 +883,7 @@
     }
 
     throwBtn.addEventListener('click', ()=>{
-      if(ended || frameIndex >= 10 || turn !== 'player') return;
+      if(!running || ended || frameIndex >= 10 || turn !== 'player') return;
       if(selectionStage){
         completeStage();
       } else {
@@ -870,7 +892,11 @@
         beginStage('aim');
       }
     });
-    resetBtn.addEventListener('click', ()=>{ resetState(); shortcuts?.disableKey?.('r'); });
+    resetBtn.addEventListener('click', ()=>{
+      if(!running && !ended) return;
+      resetState();
+      start();
+    });
 
     function applyLocale(){
       title.textContent = localize('title', null, () => fallbackText('title'));

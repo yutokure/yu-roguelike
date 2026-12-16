@@ -211,7 +211,8 @@
     let helpTimer = 0;
     let crashes = 0;
     let remainingTime = cfg.time;
-    let nextSection = trackLength/4;
+    // Checkpoints are timed-race distances, independent of the scenery loop length.
+    const nextSection = 4000;
     let lastDistanceXp = 0;
     let lastSectionCheck = nextSection;
 
@@ -872,6 +873,7 @@
       playerX = clamp(playerX, -1.4, 1.4);
 
       const move = playerSpeed * dt;
+      const prevPlayerZ = playerZ;
       totalDistance += move;
       playerZ = (playerZ + move) % trackLength;
       remainingTime -= dt;
@@ -885,9 +887,10 @@
         if (helpTimer === 0) showHelp = false;
       }
 
-      if (totalDistance - lastDistanceXp >= 10){
-        lastDistanceXp += 10;
-        awardXp && awardXp(xpDistanceUnit, { type:'distance', distance:Math.floor(totalDistance) });
+      const distanceUnits = Math.floor((totalDistance - lastDistanceXp) / 10);
+      if (distanceUnits > 0){
+        lastDistanceXp += distanceUnits * 10;
+        awardXp?.(xpDistanceUnit * distanceUnits, { type:'distance', distance:Math.floor(totalDistance) });
       }
 
       if (totalDistance >= lastSectionCheck){
@@ -901,7 +904,7 @@
 
       // traffic update & collisions
       for (const car of traffic){
-        let relative = car.z - playerZ;
+        let relative = car.z - prevPlayerZ;
         if (relative < -trackLength/2) relative += trackLength;
         if (relative > trackLength/2) relative -= trackLength;
         const prevRelative = relative;
@@ -909,10 +912,6 @@
         let newRelative = car.z - playerZ;
         if (newRelative < -trackLength/2) newRelative += trackLength;
         if (newRelative > trackLength/2) newRelative -= trackLength;
-        if (!car.passed && prevRelative > 0 && newRelative <= 0 && Math.abs(newRelative) < 200){
-          car.passed = true;
-          awardXp && awardXp(xpPass, { type:'pass', distance:Math.floor(totalDistance) });
-        }
         // collision check
         if (Math.abs(newRelative) < 40){
           const laneDiff = Math.abs(car.lane - playerX);
@@ -928,7 +927,12 @@
               endGame();
               return;
             }
+            continue;
           }
+        }
+        if (!car.passed && prevRelative > 0 && newRelative <= 0 && Math.abs(newRelative) < 200){
+          car.passed = true;
+          awardXp?.(xpPass, { type:'pass', distance:Math.floor(totalDistance) });
         }
         // recycle when far behind
         if (newRelative < -400){
@@ -961,23 +965,29 @@
       if (running){
         update(dt);
         draw();
-        raf = requestAnimationFrame(loop);
+        if (running && !paused) raf = requestAnimationFrame(loop);
       }
     }
 
+    let hostPaused = false;
+
     function start(){
-      if(running) return;
+      hostPaused = false;
+      if (running || ended) return;
       running=true;
-      ended=false;
       paused=false;
-      countdown = 3;
-      showHelp = true;
-      helpTimer = 6.5;
       lastTs=0;
       setShortcutsLocked(true);
       raf=requestAnimationFrame(loop);
     }
-    function stop(){ if(running){ running=false; cancelAnimationFrame(raf); } setShortcutsLocked(false); }
+    function stop(){
+      hostPaused = true;
+      running=false;
+      paused=false;
+      keys.clear();
+      cancelAnimationFrame(raf);
+      setShortcutsLocked(false);
+    }
     function destroy(){
       try {
         stop();
@@ -998,19 +1008,30 @@
     function getScore(){ return Math.floor(totalDistance); }
 
     function reset(){
-      playerZ=0; totalDistance=0; playerX=0; playerSpeed=0; crashes=0; remainingTime=cfg.time; lastDistanceXp=0; lastSectionCheck=trackLength/4; playerNitro={ active:false, cooldown:0, remaining:0 };
-      countdown = 0;
+      playerZ=0; totalDistance=0; playerX=0; playerSpeed=0; crashes=0; remainingTime=cfg.time; lastDistanceXp=0; lastSectionCheck=nextSection; playerNitro={ active:false, cooldown:0, remaining:0 };
+      countdown = 3;
       showHelp = true;
-      helpTimer = 0;
+      helpTimer = 6.5;
       keys.clear();
       traffic.length=0; for(let i=0;i<cfg.traffic;i++) spawnTraffic();
       ended=false; paused=false; draw();
     }
 
-    function togglePause(){ if(ended) return; paused=!paused; if(running && paused){ cancelAnimationFrame(raf); draw(); } else if(running){ lastTs=0; setShortcutsLocked(true); raf=requestAnimationFrame(loop); } }
+    function togglePause(){
+      if (ended || !running) return;
+      paused = !paused;
+      if (paused){
+        keys.clear();
+        cancelAnimationFrame(raf);
+        draw();
+      } else {
+        lastTs=0;
+        raf=requestAnimationFrame(loop);
+      }
+    }
 
     function triggerNitro(){
-      if (paused || ended) return;
+      if (!running || paused || ended || countdown > 0) return;
       if (playerNitro.active) return;
       if (playerNitro.cooldown>0) return;
       playerNitro.active=true;
@@ -1021,15 +1042,17 @@
     }
 
     function onKeyDown(e){
-      if (e.repeat) return;
+      if (hostPaused) return;
+      if (e.repeat || e.defaultPrevented) return;
+      if ((e.key==='r'||e.key==='R') && ended){ reset(); start(); return; }
+      if (e.key==='p'||e.key==='P'){ togglePause(); return; }
+      if (!running || paused || ended) return;
       if (e.code==='ArrowLeft'||e.code==='ArrowRight'||e.code==='ArrowUp'||e.code==='ArrowDown'||e.code==='Space') e.preventDefault();
       if (e.code==='ArrowLeft'||e.code==='KeyA') keys.add('ArrowLeft');
       if (e.code==='ArrowRight'||e.code==='KeyD') keys.add('ArrowRight');
       if (e.code==='ArrowUp'||e.code==='KeyW') keys.add('ArrowUp');
       if (e.code==='ArrowDown'||e.code==='KeyS') keys.add('ArrowDown');
       if (e.code==='Space'){ e.preventDefault(); triggerNitro(); }
-      if (e.key==='p'||e.key==='P'){ togglePause(); }
-      if ((e.key==='r'||e.key==='R') && ended){ reset(); start(); }
       if (e.key==='h'||e.key==='H'){ showHelp = !showHelp; helpTimer = showHelp ? 6 : 0; draw(); }
     }
     function onKeyUp(e){
@@ -1087,7 +1110,7 @@
     updateControlLabels();
 
     function bindPress(btn, code){
-      const down = (ev)=>{ if(ev) ev.preventDefault(); keys.add(code); if(code==='Space') triggerNitro(); };
+      const down = (ev)=>{ if(ev) ev.preventDefault(); if(running && !paused && !ended) keys.add(code); };
       const up = ()=>{ keys.delete(code); };
       btn.addEventListener('mousedown', down);
       btn.addEventListener('touchstart', down, { passive:false });

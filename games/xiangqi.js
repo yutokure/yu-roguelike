@@ -258,8 +258,8 @@
       const hx = gx + move.dx;
       const hy = gy + move.dy;
       if (!inBounds(hx, hy)) continue;
-      const legX = gx + move.leg.dx;
-      const legY = gy + move.leg.dy;
+      const legX = hx - move.leg.dx;
+      const legY = hy - move.leg.dy;
       if (!inBounds(legX, legY)) continue;
       if (board[legY][legX]) continue;
       const piece = board[hy][hx];
@@ -285,31 +285,15 @@
           continue;
         }
         if (!seen){
-          if (pieceColor(cell) === color){
-            seen = true;
-            x += dx;
-            y += dy;
-            continue;
-          }
-          const lower = cell.toLowerCase();
-          if (pieceColor(cell) === enemy){
-            if (lower === 'r' || lower === 'k'){
-              return true;
-            }
-            if (lower === 'c'){
-              seen = true;
-              x += dx;
-              y += dy;
-              continue;
-            }
-          }
-          break;
-        } else {
-          if (pieceColor(cell) === enemy && cell.toLowerCase() === 'c'){
-            return true;
-          }
-          break;
+          if (pieceColor(cell) === enemy && cell.toLowerCase() === 'r') return true;
+          // A cannon can use any single piece as its screen.
+          seen = true;
+          x += dx;
+          y += dy;
+          continue;
         }
+        if (pieceColor(cell) === enemy && cell.toLowerCase() === 'c') return true;
+        break;
       }
     }
     return false;
@@ -766,9 +750,9 @@
       }
 
       const nextMoves = generateAllLegalMoves(board, turn);
-      if (nextMoves.length === 0){
+      if (nextMoves.length === 0 || !findGeneral(board, turn)){
         ended = true;
-        if (opponentInCheck){
+        if (opponentInCheck || !findGeneral(board, turn)){
           const winner = opposite(turn);
           awardXp(WIN_EXP[difficulty] || WIN_EXP.NORMAL, { reason: 'win' });
           updateInfo({
@@ -849,7 +833,6 @@
         }
       }
       resetBtn.addEventListener('click', resetState);
-      resetState();
     }
 
     function stop(){
@@ -877,6 +860,7 @@
       return Math.round(playerScore);
     }
 
+    resetState();
     return { start, stop, destroy, getScore };
   }
 

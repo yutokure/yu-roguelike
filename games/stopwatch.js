@@ -490,10 +490,11 @@
     function recordLap(){
       if (!state.running) return;
       const total = currentElapsed();
-      const previousTotal = state.laps.length ? state.laps[state.laps.length - 1].total : 0;
+      const previousLap = state.laps[state.laps.length - 1];
+      const previousTotal = previousLap?.total ?? 0;
       const split = total - previousTotal;
       const entry = {
-        index: state.laps.length + 1,
+        index: previousLap ? previousLap.index + 1 : 1,
         total,
         split,
         recordedAt: Date.now()

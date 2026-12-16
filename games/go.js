@@ -440,7 +440,7 @@
       else whiteCaptures += sim.captured;
       consecutivePasses = 0;
       history.add(boardHash(board));
-      if (awardXp){
+      if (isPlayer && awardXp){
         awardXp(1, { type:'place', game:'go' });
         if (sim.captured > 0){
           const base = CAPTURE_MULT[difficulty] || 2;
@@ -453,9 +453,23 @@
       return true;
     }
 
+    let aiTimer = null;
+    function cancelAi(){
+      clearTimeout(aiTimer);
+      aiTimer = null;
+      thinking = false;
+    }
+    function scheduleAi(callback, delay){
+      aiTimer = setTimeout(() => {
+        aiTimer = null;
+        if (running && !ended && turn === WHITE) callback();
+      }, delay);
+    }
+
     function endGame(reason, winner){
       if (ended) return;
       ended = true;
+      cancelAi();
       const resolution = resolveDeadGroups(board);
       board = resolution.board;
       if (resolution.captures.black) blackCaptures += resolution.captures.black;
@@ -516,7 +530,7 @@
       }
       turn = -turn;
       draw();
-      if (!isAi && turn === WHITE) setTimeout(aiMove, 220);
+      if (!isAi && turn === WHITE) scheduleAi(aiMove, 220);
       else updateInfo();
     }
 
@@ -549,7 +563,7 @@
         handlePass(true);
         return;
       }
-      setTimeout(() => {
+      scheduleAi(() => {
         applyMove(choice.x, choice.y, WHITE, false);
         thinking = false;
         turn = BLACK;
@@ -583,7 +597,7 @@
       turn = WHITE;
       draw();
       updateInfo();
-      setTimeout(aiMove, 200);
+      scheduleAi(aiMove, 200);
     }
 
     function mousemove(e){
@@ -609,8 +623,10 @@
     function start(){
       if (running) return;
       running = true;
-      ended = false;
-      updateInfo();
+      if (!ended){
+        updateInfo();
+        if (turn === WHITE) scheduleAi(aiMove, 200);
+      }
       draw();
       canvas.addEventListener('click', click);
       canvas.addEventListener('mousemove', mousemove);
@@ -622,6 +638,7 @@
     function stop(){
       if (!running) return;
       running = false;
+      cancelAi();
       canvas.removeEventListener('click', click);
       canvas.removeEventListener('mousemove', mousemove);
       canvas.removeEventListener('mouseleave', mouseleave);
@@ -765,7 +782,7 @@
 
     start();
 
-    return { start, stop, destroy, getScore };
+    return { start, stop, destroy, getRecordScore: () => ended ? getScore() : undefined, getScore };
   }
 
   window.registerMiniGame({

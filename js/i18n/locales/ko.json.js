@@ -1738,11 +1738,10 @@
             "ui": {
               "unitTemplates": {
                 "title": "단위 변환 사전 설정",
-                "insert": "끼워 넣다"
+                "insert": "삽입"
               },
-              "worksheet": {
-                "title": "워크시트"
-              },
+              "worksheet": { "title": "워크시트", "expression": "계산식", "help": "사용 방법 (영어)" },
+              "fields": { "graphExpression": "그래프 식 f(x)", "graphMin": "그래프의 x 최솟값", "graphMax": "그래프의 x 최댓값", "graphCanvas": "함수 f(x)의 그래프" },
               "inputMode": {
                 "classic": "함수 표기법",
                 "pretty": "수학 기호"
@@ -1751,12 +1750,12 @@
                 "title": "표현식 미리보기"
               },
               "actions": {
-                "evaluate": "평가(Shift+Enter)",
-                "clear": "다시 놓기",
+                "evaluate": "계산 (Shift+Enter)",
+                "clear": "초기화",
                 "copyResult": "결과 복사"
               },
               "history": {
-                "title": "역사",
+                "title": "계산 기록",
                 "empty": "계산 기록이 여기에 표시됩니다."
               },
               "variables": {
@@ -1765,14 +1764,15 @@
                 "empty": "(변수가 정의되지 않음)"
               },
               "angle": {
+                "label": "각도 단위",
                 "radians": "라디안",
-                "degrees": "학위"
+                "degrees": "도"
               }
             },
             "placeholders": {
               "worksheet": {
-                "classic": "표현식 또는 명령 입력(예: 통합(sin(x), x),solveEq(sin(x)=0.5, x, 1),solveSystem([\"x+y=3\",\"x-y=1\"],[\"x\",\"y\"]))",
-                "pretty": "예: 수학 기호를 사용한 √(2) + 1/3, 2π, (x+1)/(x−1)"
+                "classic": "예: 1/3 + 1/6 또는 sqrt(9)",
+                "pretty": "예: √(9) + 1/3 또는 2π"
               },
               "preview": {
                 "expression": "(입력된 표현식이 여기에 시각화됩니다)"
@@ -1801,7 +1801,7 @@
               "enterGraphExpression": "플롯할 표현식을 입력하세요.",
               "ready": "수학 실험실이 준비되었습니다.",
               "engineInitialized": "수학 엔진이 초기화되었습니다.",
-              "loadFailed": "수학 엔진을 로드하지 못했습니다. 인터넷 연결을 확인하세요."
+              "loadFailed": "수학 엔진을 불러오지 못했습니다. 페이지를 새로고침해 주세요."
             },
             "results": {
               "title": "결과",
@@ -1815,9 +1815,13 @@
             },
             "graph": {
               "title": "그래프",
-              "plot": "구성",
+              "plot": "그래프 그리기",
               "range": "범위(x최소, x최대)",
               "info": "축 자동 크기 조정. 단위, 벡터/행렬, 복소수 허수부가 포함된 값은 생략됩니다.",
+              "emptyExpression": "그래프로 그릴 식을 입력하세요.",
+              "mutationUnsupported": "그래프 식에는 대입이나 함수 정의를 사용할 수 없습니다.",
+              "evaluationDetail": "첫 계산 오류: {message}",
+              "unrepresentableRange": "범위가 너무 넓거나 좁아 표본을 정확히 뽑을 수 없습니다.",
               "parseFailed": "표현식 구문 분석 실패: {message}",
               "invalidRange": "범위는 xmin < xmax로 유한해야 합니다.",
               "noPoints": "플롯 가능한 지점이 없습니다{detail}.",
@@ -1825,6 +1829,9 @@
               "summary": "표시된 점: {count} / {total}",
               "summaryExtra": "/ 제외됨 {items}",
               "reasons": {
+                "nonNumeric": "수치가 아님: {count}",
+                "nonFinite": "유한하지 않음: {count}",
+                "evaluation": "계산 오류: {count}",
                 "units": "단위 포함: {count}",
                 "composite": "벡터/행렬: {count}",
                 "complex": "복소수: {count}"

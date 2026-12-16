@@ -43,6 +43,9 @@
     let lastClickPos = { x: W/2, y: H/2 };
     let sel = null; // {x,y}
     let running = false;
+    let started = false;
+    let resolving = false;
+    let pendingDelay = null;
     let totalCleared = 0; // score
     let clearBursts = []; // { cells, time, duration, combo }
     let fallAnimations = []; // { x, fromY, toY, time, duration, color }
@@ -107,7 +110,21 @@
 
     const baseExp = (len)=> (len>=5?10 : len===4?3 : 1);
 
-    function delay(ms){ return new Promise(res=>setTimeout(res,ms)); }
+    function delay(ms){
+      return new Promise(resolve => {
+        pendingDelay = { ms, resolve, timer: 0 };
+        resumeDelay();
+      });
+    }
+
+    function resumeDelay(){
+      if (!running || !pendingDelay || pendingDelay.timer) return;
+      pendingDelay.timer = setTimeout(() => {
+        const { resolve } = pendingDelay;
+        pendingDelay = null;
+        resolve(true);
+      }, pendingDelay.ms);
+    }
     async function resolveChains(){
       let chain = 0; let awardedTotal = 0; let clearedTotal=0;
       while(true){
@@ -124,7 +141,7 @@
         ctx.save(); ctx.globalAlpha=0.35; ctx.fillStyle='#fde68a';
         for(const [x,y] of cells){ const px=PAD+x*CELL, py=PAD+24+y*CELL; ctx.fillRect(px+2,py+2,CELL-4,CELL-4); }
         ctx.restore();
-        await delay(90);
+        if (!await delay(90)) return;
         // award EXP per chain with 1.5^(chain-1)
         let base = 0; for(const g of groups) base += baseExp(g.len);
         const mult = Math.pow(1.5, chain-1);
@@ -154,8 +171,9 @@
           board[y][x] = -1;
         }
         clearedTotal += cells.length;
+        totalCleared += cells.length;
         draw();
-        await delay(40);
+        if (!await delay(40)) return;
         // collapse columns
         // compute moves to animate falling
         const moves=[]; // {color, fromY, toY, x}
@@ -179,7 +197,7 @@
           });
         });
         draw();
-        await delay(80);
+        if (!await delay(80)) return;
         // refill
         const drops=[]; // {color,x, fromY, toY}
         for(let x=0;x<COLS;x++) for(let y=0;y<ROWS;y++) if(board[y][x]<0){
@@ -199,9 +217,8 @@
           });
         });
         draw();
-        await delay(80);
+        if (!await delay(80)) return;
       }
-      totalCleared += clearedTotal;
       return { chains: chain, exp: awardedTotal, tiles: clearedTotal };
     }
 
@@ -314,7 +331,8 @@
     }
 
     async function onClick(e){
-      const r = canvas.getBoundingClientRect(); const p = cellAt(e.clientX - r.left, e.clientY - r.top);
+      if (!running || resolving) return;
+      const r = canvas.getBoundingClientRect(); const p = cellAt((e.clientX-r.left)*W/r.width, (e.clientY-r.top)*H/r.height);
       if (!p) return; e.preventDefault();
       lastClickPos = { x: e.clientX - r.left, y: e.clientY - r.top };
       if (!sel){ sel = p; draw(); return; }
@@ -323,10 +341,15 @@
       // attempt swap
       const a = sel, b = p; sel = null;
       if (trySwap(a,b)){
-        draw();
-        await resolveChains();
-        // ensure at least one move exists; if not, reshuffle
-        if (!anyPossibleMove()){ reshuffle(); }
+        resolving = true;
+        try {
+          draw();
+          if (!await resolveChains()) return;
+          // ensure at least one move exists; if not, reshuffle
+          if (!anyPossibleMove()) reshuffle();
+        } finally {
+          resolving = false;
+        }
       }
       draw();
     }
@@ -341,10 +364,34 @@
       } while(findMatches().cells.length>0 || !anyPossibleMove());
     }
 
-    function start(){ if (!running){ running=true; fillInitial(); if(!anyPossibleMove()) reshuffle(); canvas.addEventListener('click', onClick, { passive:false }); draw(); } }
-    function stop(){ if (running){ running=false; canvas.removeEventListener('click', onClick); } }
+    function start(){
+      if (running) return;
+      running = true;
+      if (!started){
+        started = true;
+        fillInitial();
+        if (!anyPossibleMove()) reshuffle();
+      }
+      canvas.addEventListener('click', onClick, { passive:false });
+      resumeDelay();
+      draw();
+    }
+    function stop(){
+      running = false;
+      canvas.removeEventListener('click', onClick);
+      if (pendingDelay){
+        clearTimeout(pendingDelay.timer);
+        pendingDelay.timer = 0;
+      }
+    }
     function destroy(){
-      try{ stop(); root && root.removeChild(canvas); }catch{}
+      stop();
+      if (pendingDelay){
+        const { resolve } = pendingDelay;
+        pendingDelay = null;
+        resolve(false);
+      }
+      try{ root && root.removeChild(canvas); }catch{}
       if (detachLocale){
         try { detachLocale(); } catch {}
         detachLocale = null;

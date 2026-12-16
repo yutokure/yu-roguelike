@@ -32,7 +32,6 @@
     const tileCount = boardSize * boardSize;
     const moveXp = { EASY: 0.18, NORMAL: 0.25, HARD: 0.35 }[difficulty] || 0.25;
     const solveXp = { EASY: 8, NORMAL: 24, HARD: 55 }[difficulty] || 24;
-    const moveBatch = boardSize <= 3 ? 2 : 3;
 
     let running = false;
     let solved = false;
@@ -44,8 +43,6 @@
     let bestTimeMs = null;
     let solveCount = 0;
 
-    let moveXpBuffer = 0;
-    let bufferedMoves = 0;
 
     let timerInterval = null;
 
@@ -378,15 +375,6 @@
       return arr;
     }
 
-    function commitMoveXp(force, meta){
-      if (moveXpBuffer <= 0) return;
-      if (!force && bufferedMoves < moveBatch) return;
-      const payload = Object.assign({ type: 'move', difficulty }, meta || {});
-      awardXp(moveXpBuffer, payload);
-      moveXpBuffer = 0;
-      bufferedMoves = 0;
-    }
-
     function attemptMove(index){
       if (solved) return;
       if (!running) return;
@@ -400,16 +388,13 @@
       board[index] = 0;
       blankIndex = index;
       moves += 1;
-      bufferedMoves += 1;
-      moveXpBuffer += moveXp;
-      commitMoveXp(false);
+      awardXp(moveXp, { type:'move', difficulty });
       render();
       updateInfo();
       if (isSolvedArrangement(board)){
         solved = true;
         running = false;
         stopTimer();
-        commitMoveXp(true, { reason: 'solve' });
         elapsedMs = mathClamp(elapsedMs);
         const total = awardXp(solveXp, { type: 'solve', difficulty, moves, timeMs: elapsedMs });
         if (window.playSfx) window.playSfx('pickup');
@@ -450,8 +435,6 @@
       blankIndex = board.indexOf(0);
       moves = 0;
       elapsedMs = 0;
-      moveXpBuffer = 0;
-      bufferedMoves = 0;
       solved = false;
       setStatus('intro');
       render();
@@ -491,7 +474,6 @@
       if (!running) return;
       running = false;
       stopTimer();
-      commitMoveXp(true, { reason: 'stop' });
       updateInfo();
       if (!opts.keepShortcutsDisabled){
         enableHostRestart();

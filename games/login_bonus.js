@@ -82,6 +82,7 @@
       id: 'item_set',
       label: 'アイテムセット（全種類3つずつ）',
       labelKey: '.rewards.item_set.label',
+      labelParams: ({ formatNumber }) => ({ amount: formatNumber(3) }),
       description: '主要アイテムを各3個ずつ受け取れます。',
       descriptionKey: '.rewards.item_set.description',
       descriptionParams: ({ formatNumber }) => ({ amount: formatNumber(3) }),
@@ -115,6 +116,7 @@
       id: 'month_end_exp',
       label: '月末ボーナス EXP2500',
       labelKey: '.specialRewards.monthEnd.label',
+      labelParams: ({ formatNumber }) => ({ amount: formatNumber(2500) }),
       description: '月末ログインで経験値2500！来月への準備も万端です。',
       descriptionKey: '.specialRewards.monthEnd.description',
       descriptionParams: ({ formatNumber }) => ({ amount: formatNumber(2500) }),
@@ -126,6 +128,7 @@
       id: 'new_year',
       label: '新年スペシャル EXP10000',
       labelKey: '.specialRewards.newYear.label',
+      labelParams: ({ formatNumber }) => ({ amount: formatNumber(10000) }),
       description: '1月1日は大盤振る舞い！経験値10000を獲得できます。',
       descriptionKey: '.specialRewards.newYear.description',
       descriptionParams: ({ formatNumber }) => ({ amount: formatNumber(10000) }),
@@ -192,7 +195,8 @@
   function create(root, awardXp, opts = {}){
     if (!root) throw new Error('MiniExp Login Bonus requires a container');
 
-    const today = new Date();
+    let today = new Date();
+    let midnightTimer = null;
     const state = {
       claims: loadClaims(),
       viewYear: today.getFullYear(),
@@ -986,7 +990,30 @@
       messageLog.textContent = lines.join('\n');
     }
 
+    function refreshToday(){
+      const now = new Date();
+      if (canClaim(now, today)) return;
+      if (canClaim(state.selectedDate, today)){
+        state.viewYear = now.getFullYear();
+        state.viewMonth = now.getMonth();
+        state.selectedDate = new Date(state.viewYear, state.viewMonth, now.getDate());
+      }
+      today = now;
+      renderCalendar();
+      updateDetail();
+    }
+
+    function checkDay(){
+      if (!isRunning) return;
+      clearTimeout(midnightTimer);
+      refreshToday();
+      const now = new Date();
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      midnightTimer = setTimeout(checkDay, Math.max(1, midnight.getTime() - now.getTime()));
+    }
+
     claimButton.addEventListener('click', () => {
+      refreshToday();
       const selected = state.selectedDate;
       const iso = formatIsoDate(selected);
       if (state.claims[iso]){
@@ -1004,6 +1031,9 @@
     function start(){
       if (isRunning) return;
       isRunning = true;
+      checkDay();
+      window.addEventListener('focus', checkDay);
+      document.addEventListener('visibilitychange', checkDay);
       refreshWeekdayRow();
       renderCalendar();
       updateDetail();
@@ -1012,6 +1042,10 @@
     function stop(){
       if (!isRunning) return;
       isRunning = false;
+      clearTimeout(midnightTimer);
+      midnightTimer = null;
+      window.removeEventListener('focus', checkDay);
+      document.removeEventListener('visibilitychange', checkDay);
       writeClaims(state.claims);
     }
 

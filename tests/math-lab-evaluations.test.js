@@ -18,7 +18,7 @@ function setupMathLab() {
   window.math = require('../libs/math.js');
   require('../games/math_lab.js');
   assert.ok(registered, 'math_lab should register itself as a mini-game');
-  registered.create(document.body, () => {}, {});
+  registered.create(document.body, () => {}, {}).start();
 }
 
 function findButton(label) {

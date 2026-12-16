@@ -178,7 +178,8 @@
 
     let spawnTimer = 0;
     let spawnGap = randRange(cfg.spawnInterval[0], cfg.spawnInterval[1]);
-    let running = true;
+    let running = false;
+    const releasedWhilePaused = new Set();
     let raf = 0;
     let lastTs = performance.now();
     let ended = false;
@@ -295,7 +296,8 @@
           return { success: false };
         } else if (note.type === 'hold'){
           if (note.state === 'pending'){
-            const diff = Math.abs(note.y - hitLineY);
+            const head = note.y + note.length;
+            const diff = Math.abs(head - hitLineY);
             if (diff <= cfg.hitWindow){
               note.state = 'holding';
               note.holdGrade = gradeForDiff(diff);
@@ -306,7 +308,7 @@
               }
               return { success: true, holdNote: note };
             }
-            if (note.y > hitLineY + cfg.hitWindow){
+            if (head > hitLineY + cfg.hitWindow){
               registerMiss(note, 'late_hold_start');
               return { success: false };
             }
@@ -343,9 +345,10 @@
     }
 
     function pointerDown(e){
+      if (!running) return;
       e.preventDefault();
       const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
+      const x = (e.clientX - rect.left) * canvas.width / rect.width;
       const lane = clamp(Math.floor(x / laneWidth), 0, LANES - 1);
       const res = startHit(lane, e.pointerId, 'pointer');
       if (res && res.holdNote){
@@ -361,7 +364,8 @@
       if (!info) return;
       pointerHolds.delete(e.pointerId);
       if (info.note.state === 'holding'){
-        registerMiss(info.note, 'hold_released');
+        if (running) registerMiss(info.note, 'hold_released');
+        else releasedWhilePaused.add(info.note);
       }
       try {
         canvas.releasePointerCapture(e.pointerId);
@@ -374,7 +378,7 @@
 
     function keyDown(e){
       const key = e.key.toLowerCase();
-      if (!(key in KEY_MAP)) return;
+      if (!running || e.repeat || !(key in KEY_MAP)) return;
       if (keyHolds.has(key)) return;
       e.preventDefault();
       const lane = KEY_MAP[key];
@@ -390,7 +394,8 @@
       if (!note) return;
       keyHolds.delete(key);
       if (note.state === 'holding'){
-        registerMiss(note, 'hold_released');
+        if (running) registerMiss(note, 'hold_released');
+        else releasedWhilePaused.add(note);
       }
     }
 
@@ -502,10 +507,10 @@
             registerMiss(note, 'late');
           }
         } else if (note.type === 'hold'){
-          if (note.state === 'pending' && note.y >= hitLineY + cfg.hitWindow + 20){
+          if (note.state === 'pending' && note.y + note.length >= hitLineY + cfg.hitWindow + 20){
             registerMiss(note, 'late_hold');
           }
-          if (note.state === 'holding' && note.y + note.length >= hitLineY + cfg.holdReleaseWindow){
+          if (note.state === 'holding' && note.y >= hitLineY - cfg.holdReleaseWindow){
             completeHold(note);
           }
         }
@@ -538,13 +543,25 @@
       raf = requestAnimationFrame(step);
     }
 
-    raf = requestAnimationFrame(step);
+    function start(){
+      if (running || ended) return;
+      running = true;
+      lastTs = performance.now();
+      for (const note of releasedWhilePaused) registerMiss(note, 'hold_released');
+      releasedWhilePaused.clear();
+      raf = requestAnimationFrame(step);
+    }
+
+    function stop(){
+      running = false;
+      cancelAnimationFrame(raf);
+    }
 
     function destroy(){
       if (ended) return;
       ended = true;
-      running = false;
-      cancelAnimationFrame(raf);
+      stop();
+      releasedWhilePaused.clear();
       canvas.removeEventListener('pointerdown', pointerDown);
       canvas.removeEventListener('pointerup', pointerUp);
       canvas.removeEventListener('pointercancel', pointerCancel);
@@ -558,7 +575,7 @@
       container.remove();
     }
 
-    return { destroy };
+    return { start, stop, destroy, getRecordScore: () => stats.maxCombo };
   }
 
   if (!window.MiniGameMods) window.MiniGameMods = {};

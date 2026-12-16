@@ -134,7 +134,7 @@
     }
 
     function start(){ if(!running){ running=true; window.addEventListener('keydown',keyDown,{passive:false}); window.addEventListener('keyup',keyUp); canvas.addEventListener('mousemove',mouseMove); draw(); rafId = requestAnimationFrame(step); } }
-    function stop(){ if(running){ running=false; cancelAnimationFrame(rafId); rafId=0; window.removeEventListener('keydown',keyDown); window.removeEventListener('keyup',keyUp); canvas.removeEventListener('mousemove',mouseMove); } }
+    function stop(){ if(running){ running=false; keys.left = keys.right = false; cancelAnimationFrame(rafId); rafId=0; window.removeEventListener('keydown',keyDown); window.removeEventListener('keyup',keyUp); canvas.removeEventListener('mousemove',mouseMove); } }
     function destroy(){ try{ stop(); root && root.removeChild(canvas); }catch{} }
     function getScore(){ return destroyed; }
 

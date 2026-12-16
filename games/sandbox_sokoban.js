@@ -1343,7 +1343,7 @@
     }
 
     function tryMove(dx, dy){
-      if (!playState || playState.completed) return;
+      if (wrapper.inert || !playState || playState.completed) return;
       const nextX = playState.player.x + dx;
       const nextY = playState.player.y + dy;
       if (nextX < 0 || nextY < 0 || nextX >= playState.width || nextY >= playState.height) return;
@@ -1394,7 +1394,7 @@
     }
 
     function undo(){
-      if (!playState || !playState.history.length || playState.completed) return;
+      if (wrapper.inert || !playState || !playState.history.length || playState.completed) return;
       const prev = playState.history.pop();
       playState.player = prev.player;
       playState.crates = prev.crates;
@@ -1513,8 +1513,11 @@
 
     root.appendChild(wrapper);
 
-    function start(){}
-    function stop(){}
+    function start(){
+      wrapper.inert = false;
+      if (playState && playPanel.style.display !== 'none') playBoard.focus({ preventScroll: true });
+    }
+    function stop(){ wrapper.inert = true; }
     function destroy(){
       playBoard.removeEventListener('keydown', handleKeydown);
       playBoard.removeEventListener('touchstart', handleTouchStart);
@@ -1525,7 +1528,7 @@
       return { clears, crateFits: totalFits };
     }
 
-    return { start, stop, destroy, getScore };
+    return { start, stop, destroy, getScore, getRecordScore: () => clears };
   }
 
   window.registerMiniGame({

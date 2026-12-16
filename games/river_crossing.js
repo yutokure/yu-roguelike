@@ -18,7 +18,9 @@
     root.appendChild(canvas); const ctx = canvas.getContext('2d');
 
     let running=false, ended=false, raf=0, last=0;
-    let lives = cfg.lives; let score = 0;
+    let lives = cfg.lives;
+    let crossings = 0;
+    let bestProgress = 0;
     const startPos = { x: Math.floor(COLS/2), y: ROWS-1 };
     let frog = { x: startPos.x, y: startPos.y };
     // water lanes from y=1..ROWS-2（y=0=goal, y=ROWS-1=start は陸）
@@ -67,16 +69,28 @@
     }
 
     function move(dx, dy){
-      if (ended) return;
+      if (!running || ended) return;
       const nx = clamp(0, COLS-1, frog.x + dx);
       const ny = clamp(0, ROWS-1, frog.y + dy);
-      if (ny !== frog.y){
-        const delta = frog.y - ny; // moving up => positive
-        if (delta>0) { awardXp(1, { type:'step' }); if (window.showTransientPopupAt) window.showTransientPopupAt(frog.x*CELL+CELL/2, ny*CELL+CELL/2, `+1`); }
+      if (nx === frog.x && ny === frog.y) return;
+      if (!isOnLogAt(ny, nx)){
+        loseLife();
+        draw();
+        return;
       }
+      const advanced = ny < frog.y;
       frog.x = nx; frog.y = ny;
-      // reached top
-      if (frog.y === 0){ awardXp(50, { type:'goal' }); resetFrog(true); }
+      bestProgress = Math.max(bestProgress, (ROWS - 1) - ny);
+      if (advanced){
+        awardXp(1, { type:'step' });
+        window.showTransientPopupAt?.(nx*CELL+CELL/2, ny*CELL+CELL/2, '+1');
+      }
+      if (ny === 0){
+        awardXp(50, { type:'goal' });
+        crossings++;
+        bestProgress = 0;
+        resetFrog();
+      }
     }
 
     function clamp(a,b,v){ return Math.max(a, Math.min(b, v)); }
@@ -123,15 +137,17 @@
     function loseLife(){ lives--; if (lives<=0){ ended=true; running=false; } resetFrog(); }
     function resetFrog(){ frog.x = startPos.x; frog.y = startPos.y; }
 
-    function loop(ts){ const now=ts*0.001; const dt=Math.min(0.033, now-(last||now)); last=now; if(running){ step(dt); draw(); raf=requestAnimationFrame(loop); } }
-    function start(){ if(running) return; running=true; ended=false; last=0; raf=requestAnimationFrame(loop); }
-    function stop(){ if(!running) return; running=false; cancelAnimationFrame(raf); }
+    function loop(ts){ const now=ts*0.001; const dt=Math.min(0.033, now-(last||now)); last=now; if(running){ step(dt); draw(); if(running) raf=requestAnimationFrame(loop); } }
+    let hostPaused = false;
+
+    function start(){ hostPaused=false; if(running || ended) return; running=true; last=0; raf=requestAnimationFrame(loop); }
+    function stop(){ hostPaused=true; if(!running) return; running=false; cancelAnimationFrame(raf); }
     function destroy(){ try{ stop(); canvas.remove(); document.removeEventListener('keydown', onKey); }catch{} }
-    function getScore(){ return Math.max(0, (cfg.rows-1) - frog.y); }
+    function getScore(){ return crossings * (ROWS - 1) + bestProgress; }
 
-    function onKey(e){ const k=e.key; if(k==='ArrowUp'||k==='w'||k==='W'){ e.preventDefault(); move(0,-1); } else if(k==='ArrowDown'||k==='s'||k==='S'){ e.preventDefault(); move(0,1); } else if(k==='ArrowLeft'||k==='a'||k==='A'){ e.preventDefault(); move(-1,0); } else if(k==='ArrowRight'||k==='d'||k==='D'){ e.preventDefault(); move(1,0); } else if((k==='r'||k==='R')&&ended){ e.preventDefault(); resetGame(); start(); } }
+    function onKey(e){ if(hostPaused) return; if(e.defaultPrevented || (!running && !ended)) return; const k=e.key; if(k==='ArrowUp'||k==='w'||k==='W'){ e.preventDefault(); move(0,-1); } else if(k==='ArrowDown'||k==='s'||k==='S'){ e.preventDefault(); move(0,1); } else if(k==='ArrowLeft'||k==='a'||k==='A'){ e.preventDefault(); move(-1,0); } else if(k==='ArrowRight'||k==='d'||k==='D'){ e.preventDefault(); move(1,0); } else if((k==='r'||k==='R')&&ended){ e.preventDefault(); resetGame(); start(); } }
 
-    function resetGame(){ lives=cfg.lives; frog={x:startPos.x,y:startPos.y}; ended=false; running=false; last=0; // レーンのタイマーも初期化
+    function resetGame(){ lives=cfg.lives; crossings=0; bestProgress=0; frog={x:startPos.x,y:startPos.y}; ended=false; running=false; last=0; // レーンのタイマーも初期化
       for (const lane of lanes){ lane.timer = 0; }
       draw(); }
 

@@ -34,17 +34,17 @@
   const DIFFICULTY_MODS = {
     EASY:   { scrollSpeed: 135, hazardChance: 0.18, crumbleChance: 0.14 },
     NORMAL: { scrollSpeed: 150, hazardChance: 0.22, crumbleChance: 0.18 },
-    HARD:   { scrollSpeed: 168, hazardChance: 0.26, crumbleChance: 0.22 }
+    HARD:   { scrollSpeed: 168, moveSpeed: 265, hazardChance: 0.26, crumbleChance: 0.22 }
   };
 
   const RANKS = [
-    { id: 'extreme', min: 50010, max: Infinity, labelFallback: '極めて', bonusXp: 1500 },
-    { id: 'superb', min: 40010, max: 50000, labelFallback: '非常に', bonusXp: 750 },
-    { id: 'great', min: 20010, max: 40000, labelFallback: 'すごい', bonusXp: 500 },
-    { id: 'notable', min: 10010, max: 20000, labelFallback: 'かなり', bonusXp: 400 },
-    { id: 'fair', min:  5010, max: 10000, labelFallback: 'わりと', bonusXp: 300 },
-    { id: 'steady', min:  2010, max:  5000, labelFallback: 'そこそこ', bonusXp: 200 },
-    { id: 'modest', min:     0, max:  2000, labelFallback: 'まあまあ', bonusXp: 100 }
+    { id: 'extreme', above: 50000, labelFallback: '極めて', bonusXp: 1500 },
+    { id: 'superb', above: 40000, labelFallback: '非常に', bonusXp: 750 },
+    { id: 'great', above: 20000, labelFallback: 'すごい', bonusXp: 500 },
+    { id: 'notable', above: 10000, labelFallback: 'かなり', bonusXp: 400 },
+    { id: 'fair', above: 5000, labelFallback: 'わりと', bonusXp: 300 },
+    { id: 'steady', above: 2000, labelFallback: 'そこそこ', bonusXp: 200 },
+    { id: 'modest', above: -1, labelFallback: 'まあまあ', bonusXp: 100 }
   ];
 
   function clamp(v, min, max){
@@ -104,6 +104,7 @@
     }
 
     const state = {
+      hostPaused: false,
       running: false,
       ended: false,
       raf: 0,
@@ -149,6 +150,7 @@
       state.happyPending = false;
       state.failFlash = 0;
       state.respawnCooldown = 0;
+      keys.left = keys.right = keys.jump = keys.jumpConsumed = false;
       player.x = 90;
       player.y = cfg.minPlatformY - cfg.playerHeight / 2;
       player.vx = 0;
@@ -336,7 +338,7 @@
         player.y = cfg.minPlatformY - cfg.playerHeight / 2;
       } else {
         player.x = clamp(seg.start + seg.length * 0.3, seg.start + 20, seg.start + seg.length - 20);
-        player.y = seg.y - cfg.playerHeight / 2 - (seg.fallOffset || 0);
+        player.y = seg.y - cfg.playerHeight / 2;
       }
       player.vx = 0;
       player.vy = 0;
@@ -346,7 +348,7 @@
 
     function findPlatformAt(x){
       for (const seg of state.segments){
-        if (seg.type === 'gap') continue;
+        if (seg.type === 'gap' || seg.falling) continue;
         if (x >= seg.start && x <= seg.start + seg.length){
           return seg;
         }
@@ -357,7 +359,7 @@
     function findPlatformAhead(x){
       let best = null;
       for (const seg of state.segments){
-        if (seg.type === 'gap') continue;
+        if (seg.type === 'gap' || seg.falling) continue;
         if (seg.start > x){
           best = seg;
           break;
@@ -379,15 +381,7 @@
     }
 
     function determineRank(score){
-      for (const rank of RANKS){
-        if (score >= rank.min && score <= rank.max){
-          return rank;
-        }
-        if (rank.max === Infinity && score >= rank.min){
-          return rank;
-        }
-      }
-      return RANKS[RANKS.length-1];
+      return RANKS.find(rank => score > rank.above) || RANKS[RANKS.length - 1];
     }
 
     function getRankLabel(rank){
@@ -445,6 +439,7 @@
 
       if (player.x + cfg.playerWidth/2 < cameraLeft){
         fail('scroll_out');
+        if (state.ended) return;
       }
 
       if (player.x > cameraRight){
@@ -457,12 +452,13 @@
 
       if (player.y - cfg.playerHeight/2 > cfg.height + 80){
         fail('fall');
+        if (state.ended) return;
       }
 
       handleCollectibleCollisions();
       handleHazardCollisions();
 
-      applyScore(10 * dt, 'time');
+      if (!state.ended) applyScore(10 * dt, 'time');
     }
 
     function handlePlatforms(prevRect, dt){
@@ -470,14 +466,13 @@
         if (seg.type === 'gap') continue;
         const segStart = seg.start;
         const segEnd = seg.start + seg.length;
-        const segTop = seg.y - (seg.fallOffset || 0);
-        if (player.x + cfg.playerWidth/2 < segStart - 20 || player.x - cfg.playerWidth/2 > segEnd + 20){
+        if (seg.type === 'crumble' && seg.falling) {
+          seg.fallOffset += cfg.crumbleFallSpeed * dt;
           continue;
         }
-        if (seg.type === 'crumble'){
-          if (seg.falling){
-            seg.fallOffset += cfg.crumbleFallSpeed * dt;
-          }
+        const segTop = seg.y;
+        if (player.x + cfg.playerWidth/2 < segStart - 20 || player.x - cfg.playerWidth/2 > segEnd + 20){
+          continue;
         }
         const prevBottom = prevRect.bottom;
         const currBottom = player.y + cfg.playerHeight/2;
@@ -592,7 +587,7 @@
       for (const seg of state.segments){
         if (seg.type === 'gap') continue;
         const x = seg.start - offsetX;
-        const y = seg.y - (seg.fallOffset || 0);
+        const y = seg.y + (seg.fallOffset || 0);
         const w = seg.length;
         const h = seg.thickness;
         ctx.fillStyle = seg.type === 'crumble' ? '#facc15' : '#1e293b';
@@ -732,21 +727,21 @@
       state.lastTs = ts;
       update(dt);
       draw();
-      state.raf = requestAnimationFrame(gameLoop);
+      if (state.running) state.raf = requestAnimationFrame(gameLoop);
     }
 
     function start(){
-      if (state.running) return;
-      if (state.ended){
-        reset();
-      }
+      state.hostPaused = false;
+      if (state.running || state.ended) return;
       state.running = true;
       state.lastTs = 0;
       state.raf = requestAnimationFrame(gameLoop);
     }
 
     function stop(){
+      state.hostPaused = true;
       state.running = false;
+      keys.left = keys.right = keys.jump = keys.jumpConsumed = false;
       cancelAnimationFrame(state.raf);
     }
 
@@ -768,14 +763,21 @@
     }
 
     function onKeyDown(ev){
+      if (state.hostPaused) return;
+      if (ev.defaultPrevented) return;
+      if (state.ended){
+        if (ev.code === 'Space' || ev.code === 'Enter'){
+          ev.preventDefault();
+          reset();
+          start();
+        }
+        return;
+      }
+      if (!state.running) return;
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'Space'].includes(ev.code)) ev.preventDefault();
       if (ev.code === 'ArrowLeft' || ev.code === 'KeyA'){ keys.left = true; }
       if (ev.code === 'ArrowRight' || ev.code === 'KeyD'){ keys.right = true; }
       if (ev.code === 'Space' || ev.code === 'ArrowUp' || ev.code === 'KeyW'){ keys.jump = true; }
-      if (!state.running && !state.ended){ start(); }
-      if (state.ended && (ev.code === 'Space' || ev.code === 'Enter')){
-        reset();
-        start();
-      }
     }
 
     function onKeyUp(ev){
@@ -785,13 +787,11 @@
     }
 
     function onPointerDown(){
-      keys.jump = true;
-      if (!state.running && !state.ended){
-        start();
-      } else if (state.ended){
+      if (state.hostPaused) return;
+      if (state.ended){
         reset();
         start();
-      }
+      } else if (state.running) keys.jump = true;
     }
 
     function onPointerUp(){

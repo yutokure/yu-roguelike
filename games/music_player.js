@@ -341,6 +341,7 @@
 
     const frame = document.createElement('div');
     frame.style.width = 'min(960px, 96%)';
+    frame.style.minWidth = 'min-content';
     frame.style.height = 'min(620px, 96%)';
     frame.style.display = 'grid';
     frame.style.gridTemplateColumns = 'minmax(320px, 1.1fr) minmax(320px, 1fr)';
@@ -615,6 +616,7 @@
     timeInfo.appendChild(timeCurrent);
     timeInfo.appendChild(timeRemaining);
 
+    let seeking = false;
     const seekSlider = document.createElement('input');
     seekSlider.type = 'range';
     seekSlider.min = '0';
@@ -801,8 +803,8 @@
       slider.max = '12';
       slider.step = '0.5';
       slider.value = String(initValue);
-      slider.style.writingMode = 'bt-lr';
-      slider.style.transform = 'rotate(-90deg)';
+      slider.style.writingMode = 'vertical-lr';
+      slider.style.direction = 'rtl';
       slider.style.height = '140px';
       slider.style.width = '36px';
       slider.style.accentColor = '#38bdf8';
@@ -1156,6 +1158,7 @@
     function pause(){
       audio.pause();
       state.isPlaying = false;
+      stopVisualizer();
       schedulePersist();
       updateHeader();
     }
@@ -1284,7 +1287,7 @@
         seekSlider.disabled = true;
         timeRemaining.textContent = '-00:00';
       }
-      seekSlider.value = Number.isFinite(current) ? current.toString() : '0';
+      if (!seeking) seekSlider.value = Number.isFinite(current) ? current.toString() : '0';
       timeCurrent.textContent = formatDuration(current);
     }
 
@@ -1403,6 +1406,7 @@
     }
 
     function handleSeek(){
+      seeking = false;
       if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
       const value = parseFloat(seekSlider.value);
       if (!Number.isFinite(value)) return;
@@ -1447,8 +1451,12 @@
       prevBtn.addEventListener('click', () => nextTrack(-1));
       nextBtn.addEventListener('click', () => nextTrack(1));
       stopBtn.addEventListener('click', () => stopPlayback());
-      seekSlider.addEventListener('input', () => updateProgressUI());
+      seekSlider.addEventListener('input', () => { seeking = true; });
       seekSlider.addEventListener('change', handleSeek);
+      seekSlider.addEventListener('pointercancel', () => {
+        seeking = false;
+        updateProgressUI();
+      });
       volumeSlider.addEventListener('input', handleVolumeChange);
       rateSlider.addEventListener('input', handleRateChange);
       searchInput.addEventListener('input', renderPlaylist);
@@ -1510,9 +1518,8 @@
       audio.addEventListener('pause', () => {
         state.isPlaying = false;
         updateHeader();
-        if (!audioContext || audioContext.state !== 'running') stopVisualizer();
+        stopVisualizer();
       });
-      document.addEventListener('click', documentClickHandler);
     }
 
     function documentClickHandler(event){
@@ -1566,7 +1573,7 @@
     function start(){
       if (isRunning) return;
       isRunning = true;
-      setupEventListeners();
+      document.addEventListener('click', documentClickHandler);
     }
 
     function stop(){
@@ -1597,6 +1604,7 @@
       return state.sessionXp;
     }
 
+    setupEventListeners();
     award(5, { type: 'open' });
     initialize();
     start();

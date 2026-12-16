@@ -37,6 +37,7 @@
     const SHOOTER_Y = HEIGHT - PAD - SHOOTER_SPACE / 2;
     const FAIL_LINE = SHOOTER_Y - R * 2.2;
     const SPEED = 420;
+    const SHOT_STEP = 1 / 120;
     const GRAVITY = 820;
 
     const canvas = document.createElement('canvas');
@@ -63,10 +64,12 @@
     let loopActive = true;
     let animationId = null;
     let lastTime = null;
+    let shotAccumulator = 0;
+    let cachedPreview = null;
     const pointer = { x: SHOOTER_X, y: SHOOTER_Y - 120 };
 
     function isCellValid(row, col){
-      return col >= 0 && col < COLS;
+      return row >= 0 && col >= 0 && col < COLS;
     }
 
     function ensureRow(row){
@@ -92,7 +95,6 @@
         const nr = row + dr;
         const nc = col + dc;
         if (nr < 0) continue;
-        ensureRow(nr);
         if (!isCellValid(nr, nc)) continue;
         list.push([nr, nc]);
       }
@@ -122,6 +124,8 @@
       queue = [];
       loadedColor = randomColor();
       current = null;
+      shotAccumulator = 0;
+      cachedPreview = null;
       shotsLeft = cfg.shotsCycle;
       totalCleared = 0;
       totalDropped = 0;
@@ -132,7 +136,7 @@
       for (let r = 0; r < cfg.startRows; r++) {
         ensureRow(r);
         for (let c = 0; c < COLS; c++) {
-          grid[r][c] = { color: randomColor() };
+          if (isCellValid(r, c)) grid[r][c] = { color: randomColor() };
         }
       }
       for (let r = cfg.startRows; r < MAX_ROWS; r++) ensureRow(r);
@@ -148,111 +152,90 @@
       return angle;
     }
 
+    function makeShot(angle){
+      return {
+        x: SHOOTER_X, y: SHOOTER_Y,
+        vx: Math.cos(angle) * SPEED, vy: Math.sin(angle) * SPEED,
+        color: loadedColor,
+      };
+    }
+
+    // Identical fixed steps and collision/attachment for the guide and the shot.
+    function advanceShot(shot){
+      shot.x += shot.vx * SHOT_STEP;
+      shot.y += shot.vy * SHOT_STEP;
+      if (shot.x <= LEFT_BOUND){
+        shot.x = 2 * LEFT_BOUND - shot.x;
+        shot.vx *= -1;
+      } else if (shot.x >= RIGHT_BOUND){
+        shot.x = 2 * RIGHT_BOUND - shot.x;
+        shot.vx *= -1;
+      }
+      if (shot.y <= TOP_BOUND + R){
+        const col = Math.max(0, Math.min(COLS - 1, Math.round((shot.x - (PAD + R)) / DX)));
+        return findAttachSlot(0, col, shot.x, shot.y);
+      }
+
+      // A disk can only touch a small neighborhood of this row.
+      const nearestRow = (shot.y - TOP_BOUND - R) / DY;
+      const firstRow = Math.max(0, Math.ceil(nearestRow - (2*R-2) / DY));
+      const lastRow = Math.min(grid.length - 1, Math.floor(nearestRow + (2*R-2) / DY));
+      let hit = null;
+      let best = (2*R-2)**2;
+      for (let r = firstRow; r <= lastRow; r++){
+        for (let c = 0; c < COLS; c++){
+          if (!grid[r][c]) continue;
+          const { x, y } = cellCenter(r, c);
+          const dist = (x-shot.x)**2 + (y-shot.y)**2;
+          if (dist <= best){
+            best = dist;
+            hit = [r, c];
+          }
+        }
+      }
+      if (hit) return findAttachSlot(...hit, shot.x, shot.y);
+      return undefined; // still travelling; null would mean no legal placement
+    }
+
     function computeAimPreview(){
       const angle = lineAngle();
-      const step = R * 0.55;
-      let x = SHOOTER_X;
-      let y = SHOOTER_Y;
-      let vx = Math.cos(angle);
-      let vy = Math.sin(angle);
+      if (cachedPreview?.angle === angle) return cachedPreview;
+      const shot = makeShot(angle);
       const path = [];
       let target = null;
-      const maxSteps = 900;
-
-      const pushTarget = (slot) => {
-        if (slot) {
-          target = slot.center;
-          path.push(slot.center);
-        }
-      };
-
-      for (let i = 0; i < maxSteps; i++) {
-        let nextX = x + vx * step;
-        let nextY = y + vy * step;
-
-        if (nextX <= LEFT_BOUND) {
-          nextX = LEFT_BOUND + (LEFT_BOUND - nextX);
-          vx *= -1;
-        } else if (nextX >= RIGHT_BOUND) {
-          nextX = RIGHT_BOUND - (nextX - RIGHT_BOUND);
-          vx *= -1;
-        }
-
-        x = nextX;
-        y = nextY;
-        path.push({ x, y });
-
-        if (y <= TOP_BOUND + R) {
-          let col = Math.round((x - (PAD + R)) / DX);
-          if (col < 0) col = 0;
-          if (col >= COLS) col = COLS - 1;
-          const slot = findAttachSlot(0, col, x, y);
-          if (slot) {
-            pushTarget(slot);
-          }
-          break;
-        }
-
-        let hitRow = null;
-        let hitCol = null;
-        let minDist = Infinity;
-        for (let r = 0; r < grid.length; r++) {
-          for (let c = 0; c < COLS; c++) {
-            const cell = grid[r][c];
-            if (!cell) continue;
-            const center = cellCenter(r, c);
-            const dx = center.x - x;
-            const dy = center.y - y;
-            const distSq = dx * dx + dy * dy;
-            if (distSq <= (R * 2 - 2) ** 2) {
-              const dist = Math.sqrt(distSq);
-              if (dist < minDist) {
-                minDist = dist;
-                hitRow = r;
-                hitCol = c;
-              }
-            }
-          }
-        }
-
-        if (hitRow !== null) {
-          const slot = findAttachSlot(hitRow, hitCol, x, y);
-          if (slot) {
-            pushTarget(slot);
-          }
+      const maxSteps = Math.ceil((SHOOTER_Y - TOP_BOUND) / (SPEED * SHOT_STEP * Math.sin(0.15))) + 1;
+      for (let i = 0; i < maxSteps; i++){
+        const slot = advanceShot(shot);
+        path.push({ x: shot.x, y: shot.y });
+        if (slot !== undefined){
+          target = slot?.center || null;
+          if (target) path.push(target);
           break;
         }
       }
-
-      return { path, target };
+      cachedPreview = { angle, path, target };
+      return cachedPreview;
     }
 
     function shoot(){
       if (!running || gameOver) return;
       if (current) return;
-      const angle = lineAngle();
-      current = {
-        x: SHOOTER_X,
-        y: SHOOTER_Y,
-        vx: Math.cos(angle) * SPEED,
-        vy: Math.sin(angle) * SPEED,
-        color: loadedColor
-      };
+      current = makeShot(lineAngle());
+      shotAccumulator = 0;
       loadedColor = queue.shift();
       refillQueue();
     }
 
     function findAttachSlot(row, col, px, py){
-      ensureRow(row);
       if (!isCellValid(row, col)) return null;
       let targetRow = row;
       let targetCol = col;
-      if (grid[row][col] && grid[row][col].color !== undefined) {
+      if (grid[row]?.[col]) {
         const neigh = neighbors(row, col);
         let best = null;
         let bestDist = Infinity;
         for (const [nr, nc] of neigh) {
-          if (grid[nr][nc]) continue;
+          if (grid[nr]?.[nc]) continue;
           const { x, y } = cellCenter(nr, nc);
           const d = (x - px) ** 2 + (y - py) ** 2;
           if (d < bestDist) { bestDist = d; best = [nr, nc]; }
@@ -265,7 +248,7 @@
           let fallbackDist = Infinity;
           for (let r = 0; r < grid.length; r++) {
             for (let c = 0; c < COLS; c++) {
-              if (grid[r][c]) continue;
+              if (!isCellValid(r, c) || grid[r][c]) continue;
               const { x, y } = cellCenter(r, c);
               const d = (x - px) ** 2 + (y - py) ** 2;
               if (d < fallbackDist) {
@@ -285,14 +268,15 @@
       return { row: targetRow, col: targetCol, center: cellCenter(targetRow, targetCol) };
     }
 
-    function attachAt(row, col, color){
-      const slot = findAttachSlot(row, col, current ? current.x : SHOOTER_X, current ? current.y : SHOOTER_Y);
+    function attachAt(slot, color){
       if (!slot) {
         current = null;
         finishGame();
         return;
       }
+      ensureRow(slot.row);
       grid[slot.row][slot.col] = { color };
+      cachedPreview = null;
       const { x, y } = slot.center;
       popFx.push({ x, y, life: 0, type: 'place', color });
       current = null;
@@ -347,7 +331,7 @@
           const key = `${nr},${nc}`;
           if (visited.has(key)) continue;
           visited.add(key);
-          if (grid[nr][nc] && grid[nr][nc].color === color) stack.push([nr, nc]);
+          if (grid[nr]?.[nc] && grid[nr][nc].color === color) stack.push([nr, nc]);
         }
       }
       return res;
@@ -368,7 +352,7 @@
         for (const [nr, nc] of neighbors(r, c)) {
           const key = `${nr},${nc}`;
           if (visited.has(key)) continue;
-          if (grid[nr][nc]) {
+          if (grid[nr]?.[nc]) {
             visited.add(key);
             stack.push([nr, nc]);
           }
@@ -408,9 +392,6 @@
     function pushNewRow(){
       const arr = Array.from({ length: COLS }, () => ({ color: randomColor() }));
       grid.unshift(arr);
-      if (grid.length > MAX_ROWS) {
-        grid.pop();
-      }
     }
 
     function checkGameOver(){
@@ -436,59 +417,12 @@
     }
 
     function update(dt){
-      if (current) {
-        current.x += current.vx * dt;
-        current.y += current.vy * dt;
-        if (current.x <= LEFT_BOUND) {
-          current.x = LEFT_BOUND;
-          current.vx *= -1;
-        }
-        if (current.x >= RIGHT_BOUND) {
-          current.x = RIGHT_BOUND;
-          current.vx *= -1;
-        }
-        if (current.y <= TOP_BOUND + R) {
-          let col = Math.round((current.x - (PAD + R)) / DX);
-          if (col < 0) col = 0;
-          if (col >= COLS) col = COLS - 1;
-          attachAt(0, col, current.color);
-        } else {
-          let hitRow = null;
-          let hitCol = null;
-          let minDist = Infinity;
-          for (let r = 0; r < grid.length; r++) {
-          for (let c = 0; c < COLS; c++) {
-              const cell = grid[r][c];
-              if (!cell) continue;
-              const center = cellCenter(r, c);
-              const dx = center.x - current.x;
-              const dy = center.y - current.y;
-              const distSq = dx * dx + dy * dy;
-              if (distSq <= (R * 2 - 2) ** 2) {
-                const dist = Math.sqrt(distSq);
-                if (dist < minDist) {
-                  minDist = dist;
-                  hitRow = r;
-                  hitCol = c;
-                }
-              }
-            }
-          }
-          if (hitRow !== null) {
-            const neigh = neighbors(hitRow, hitCol).filter(([nr, nc]) => !grid[nr][nc]);
-            if (neigh.length) {
-              let best = neigh[0];
-              let bestDist = Infinity;
-              for (const [nr, nc] of neigh) {
-                const { x, y } = cellCenter(nr, nc);
-                const d = (x - current.x) ** 2 + (y - current.y) ** 2;
-                if (d < bestDist) { bestDist = d; best = [nr, nc]; }
-              }
-              attachAt(best[0], best[1], current.color);
-            } else {
-              attachAt(hitRow, hitCol, current.color);
-            }
-          }
+      if (current){
+        shotAccumulator += dt;
+        while (current && shotAccumulator >= SHOT_STEP){
+          shotAccumulator -= SHOT_STEP;
+          const slot = advanceShot(current);
+          if (slot !== undefined) attachAt(slot, current.color);
         }
       }
 
@@ -661,25 +595,15 @@
     }
 
     function step(timestamp){
-      if (!running && !gameOver) {
-        if (loopActive) {
-          animationId = requestAnimationFrame(step);
-        } else {
-          animationId = null;
-        }
-        draw();
-        return;
-      }
+      animationId = null;
+      if (!running || gameOver) return;
       if (lastTime == null) lastTime = timestamp;
       const dt = Math.min(0.033, (timestamp - lastTime) / 1000);
       lastTime = timestamp;
-      if (running && !gameOver) update(dt);
+      update(dt);
       draw();
-      if (loopActive) {
-        animationId = requestAnimationFrame(step);
-      } else {
-        animationId = null;
-      }
+      if (loopActive && !gameOver) animationId = requestAnimationFrame(step);
+      else animationId = null;
     }
 
     function onMouseMove(ev){
@@ -702,24 +626,33 @@
     }
 
     function onKey(ev){
+      if (hostPaused) return;
       if (ev.key === ' ' || ev.key === 'Spacebar') {
         ev.preventDefault();
         shoot();
-      } else if (ev.key === 'r' || ev.key === 'R') {
+      } else if (!ev.defaultPrevented && (ev.key === 'r' || ev.key === 'R') && (running || gameOver)) {
         reset();
+        start();
       }
     }
 
+    function onMouseDown(ev){ onMouseMove(ev); shoot(); }
+
     canvas.addEventListener('mousemove', onMouseMove);
-    canvas.addEventListener('mousedown', shoot);
+    canvas.addEventListener('mousedown', onMouseDown);
     canvas.addEventListener('touchstart', onTouch, { passive: false });
     window.addEventListener('keydown', onKey);
 
     animationId = requestAnimationFrame(step);
 
+    let hostPaused = false;
+
     function start(){
+      hostPaused = false;
+      if (gameOver) return;
       loopActive = true;
       disableHostRestart();
+      lastTime = null;
       if (!animationId) {
         animationId = requestAnimationFrame(step);
       }
@@ -727,6 +660,7 @@
     }
 
     function stop(opts = {}){
+      hostPaused = true;
       const { keepShortcutsDisabled = false } = opts;
       loopActive = false;
       running = false;
@@ -743,7 +677,7 @@
       stop();
       gameOver = true;
       canvas.removeEventListener('mousemove', onMouseMove);
-      canvas.removeEventListener('mousedown', shoot);
+      canvas.removeEventListener('mousedown', onMouseDown);
       canvas.removeEventListener('touchstart', onTouch);
       window.removeEventListener('keydown', onKey);
       try { detachLocale && detachLocale(); } catch {}
@@ -753,7 +687,8 @@
     return {
       start,
       stop,
-      destroy
+      destroy,
+      getRecordScore: () => totalCleared + totalDropped
     };
   }
 

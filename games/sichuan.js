@@ -73,6 +73,8 @@
     let clearedPairs = 0;
     let shuffles = 0;
     let hovering = null;
+    let pendingPath = null;
+    let pathTimer = 0;
 
     function toCanvas(x, y){
       return [gridOffsetX + (x - 1) * tileW, gridOffsetY + (y - 1) * tileH];
@@ -126,17 +128,18 @@
         const dy = DIRS[cur.dir][1];
         const nx = cur.x + dx;
         const ny = cur.y + dy;
-        if(nx < 0 || nx >= OUTER_COLS || ny < 0 || ny >= OUTER_ROWS) continue;
-        if(!(nx === bx && ny === by) && board[ny][nx] !== 0) continue;
         const turns = cur.turns;
-        if(nx === bx && ny === by){
-          prev[ny][nx][cur.dir] = { x: cur.x, y: cur.y, dir: cur.dir, turns };
-          return reconstructPath({ x: nx, y: ny, dir: cur.dir }, prev);
-        }
-        if(turns < visited[ny][nx][cur.dir]){
-          visited[ny][nx][cur.dir] = turns;
-          prev[ny][nx][cur.dir] = { x: cur.x, y: cur.y, dir: cur.dir, turns };
-          queue.push({ x: nx, y: ny, dir: cur.dir, turns });
+        const inBounds = nx >= 0 && nx < OUTER_COLS && ny >= 0 && ny < OUTER_ROWS;
+        if(inBounds){
+          if(nx === bx && ny === by){
+            prev[ny][nx][cur.dir] = cur;
+            return reconstructPath({ x: nx, y: ny, dir: cur.dir }, prev);
+          }
+          if(board[ny][nx] === 0 && turns < visited[ny][nx][cur.dir]){
+            visited[ny][nx][cur.dir] = turns;
+            prev[ny][nx][cur.dir] = cur;
+            queue.push({ x: nx, y: ny, dir: cur.dir, turns });
+          }
         }
         for(let nd = 0; nd < 4; nd++){
           if(nd === cur.dir) continue;
@@ -154,7 +157,18 @@
     function shuffleRemaining(){
       const tiles = [];
       for(let y=1;y<=ROWS;y++) for(let x=1;x<=COLS;x++) if(board[y][x] !== 0) tiles.push(board[y][x]);
-      for(let y=1;y<=ROWS;y++) for(let x=1;x<=COLS;x++) if(board[y][x] !== 0) board[y][x] = tiles.splice((Math.random()*tiles.length)|0, 1)[0];
+      const positions = [];
+      for(let y=1;y<=ROWS;y++) for(let x=1;x<=COLS;x++) if(board[y][x] !== 0) positions.push({x, y});
+      for(const {x, y} of positions) board[y][x] = tiles.splice((Math.random()*tiles.length)|0, 1)[0];
+      if(!hasMoves()){
+        // The leftmost occupied cell of each of two rows shares an empty route
+        // via the left border. A single occupied row has two adjacent tiles in
+        // its occupied order. Assign one matching pair to those two positions.
+        const a = positions[0];
+        const b = positions.find(p => p.y !== a.y) || positions[1];
+        const match = positions.find(p => p !== a && board[p.y][p.x] === board[a.y][a.x]);
+        [board[b.y][b.x], board[match.y][match.x]] = [board[match.y][match.x], board[b.y][b.x]];
+      }
       shuffles++;
       showMessage('行き詰まり！盤面をシャッフルしました');
       awardXp && awardXp(Math.max(1, 5 - cfg.shufflePenalty));
@@ -204,8 +218,7 @@
       showMessage(`ペア消去！+${xp}EXP / 連続:${chain}`);
       board[a.y][a.x] = 0;
       board[b.y][b.x] = 0;
-      lastPath = null;
-      setTimeout(afterRemoval, 50);
+      afterRemoval();
     }
 
     function draw(){
@@ -283,15 +296,19 @@
     }
 
     function onMove(e){
-      const rect = canvas.getBoundingClientRect();
-      const p = inGrid(e.clientX - rect.left, e.clientY - rect.top);
-      hovering = p;
+      hovering = pointerCell(e);
       draw();
     }
 
-    function onClick(e){
+    function pointerCell(e){
       const rect = canvas.getBoundingClientRect();
-      const p = inGrid(e.clientX - rect.left, e.clientY - rect.top);
+      return inGrid((e.clientX - rect.left) * W / rect.width, (e.clientY - rect.top) * H / rect.height);
+    }
+
+    function onClick(e){
+      if(!running || pendingPath) return;
+      const rect = canvas.getBoundingClientRect();
+      const p = pointerCell(e);
       if(!p) return;
       const val = board[p.y][p.x];
       if(val === 0){
@@ -320,13 +337,13 @@
       }
       const path = canConnect(selected.x, selected.y, p.x, p.y);
       if(path){
+        const a = selected;
+        selected = null;
         lastPath = path;
+        handleMatch(a, p);
+        pendingPath = path;
         draw();
-        setTimeout(()=>{
-          handleMatch(selected, p);
-          selected = null;
-          draw();
-        }, 120);
+        pathTimer = setTimeout(clearPath, 120);
       }else{
         showMessage('そのペアは繋がりません');
         selected = p;
@@ -334,9 +351,21 @@
       }
     }
 
+    function clearPath(){
+      clearTimeout(pathTimer);
+      pathTimer = 0;
+      pendingPath = lastPath = null;
+      if(running) draw();
+    }
+
+    let started = false;
     function start(){
       if(running) return;
       running = true;
+      if(!started){
+        started = true;
+        if(!hasMoves()) shuffleRemaining();
+      }
       canvas.addEventListener('mousemove', onMove);
       canvas.addEventListener('click', onClick);
       draw();
@@ -344,6 +373,7 @@
     function stop(){
       if(!running) return;
       running = false;
+      clearPath();
       canvas.removeEventListener('mousemove', onMove);
       canvas.removeEventListener('click', onClick);
     }

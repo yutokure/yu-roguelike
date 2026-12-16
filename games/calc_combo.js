@@ -170,6 +170,7 @@
     };
     const getLocalizedName = () => text('.name', GAME_NAME);
     let detachLocale = null;
+    let nextQuestionTimer = null;
 
     const state = {
       running: false,
@@ -490,7 +491,8 @@
         state.question = null;
       }
       const delay = correct ? 600 : 900;
-      setTimeout(() => {
+      nextQuestionTimer = setTimeout(() => {
+        nextQuestionTimer = null;
         if (!state.running) return;
         clearFeedback();
         scheduleNextQuestion();
@@ -566,6 +568,10 @@
 
     function stopLoop(){
       state.running = false;
+      if (nextQuestionTimer !== null){
+        clearTimeout(nextQuestionTimer);
+        nextQuestionTimer = null;
+      }
       if (state.rafId !== null){
         cancelAnimationFrame(state.rafId);
         state.rafId = null;

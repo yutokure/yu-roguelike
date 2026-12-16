@@ -503,13 +503,15 @@
     function start(){
       if (running) return;
       running = true;
-      initialize();
+      wrapper.inert = false;
+      if (!mazeState) initialize();
       window.addEventListener('keydown', keydown, { passive: false });
     }
 
     function stop(){
       if (!running) return;
       running = false;
+      wrapper.inert = true;
       window.removeEventListener('keydown', keydown, { passive: false });
     }
 

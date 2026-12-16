@@ -51,7 +51,7 @@
     }
 
     function step(dt){
-      timeLeft -= dt; if (timeLeft<=0){ timeLeft=0; finishGame(); }
+      timeLeft -= dt; if (timeLeft<=0){ timeLeft=0; finishGame(); return; }
       // decay moles, and randomly pop
       for (const h of holes){ if(h.up){ h.ttl-=dt; if(h.ttl<=0){ h.up=false; h.ttl=0; } } }
       if (Math.random() < dt * (2 + holes.filter(h=>!h.up).length*0.03)) popRandom();
@@ -71,16 +71,22 @@
       combo=0; // miss
     }
 
-    function onClick(e){ const rect = canvas.getBoundingClientRect(); hitAt(e.clientX-rect.left, e.clientY-rect.top); }
-    function onKey(e){ if((e.key==='r'||e.key==='R')&&ended){ e.preventDefault(); reset(); start(); } }
+    function onClick(e){
+      if(!running || ended) return;
+      const rect = canvas.getBoundingClientRect();
+      hitAt((e.clientX-rect.left)*W/rect.width, (e.clientY-rect.top)*H/rect.height);
+    }
+    function onKey(e){ if(hostPaused) return; if(!e.defaultPrevented && (e.key==='r'||e.key==='R')&&ended){ e.preventDefault(); reset(); start(); } }
 
-    function loop(ts){ const now=ts*0.001; const dt=Math.min(0.033, now-(last||now)); last=now; if(running){ step(dt); draw(); raf=requestAnimationFrame(loop); } }
-    function start(){ if(running) return; running=true; ended=false; disableHostRestart(); last=0; raf=requestAnimationFrame(loop); }
-    function stop(opts = {}){ if(!running) return; running=false; cancelAnimationFrame(raf); if(!opts.keepShortcutsDisabled){ enableHostRestart(); } }
+    function loop(ts){ const now=ts*0.001; const dt=Math.min(0.033, now-(last||now)); last=now; if(running){ step(dt); draw(); if(running) raf=requestAnimationFrame(loop); } }
+    let hostPaused = false;
+
+    function start(){ hostPaused=false; if(running || ended) return; running=true; disableHostRestart(); last=0; raf=requestAnimationFrame(loop); }
+    function stop(opts = {}){ hostPaused=true; if(!running) return; running=false; cancelAnimationFrame(raf); if(!opts.keepShortcutsDisabled){ enableHostRestart(); } }
     function destroy(){ try{ stop(); canvas.remove(); canvas.removeEventListener('mousedown', onClick); document.removeEventListener('keydown', onKey); }catch{} }
     function getScore(){ return hits*10; }
 
-    function reset(){ timeLeft=cfg.round; ended=false; running=false; last=0; score=0; hits=0; clicks=0; combo=0; holes.forEach(h=>{h.up=false;h.ttl=0;}); disableHostRestart(); draw(); }
+    function reset(){ timeLeft=cfg.round; ended=false; running=false; last=0; score=0; hits=0; clicks=0; combo=0; lastHitAt=0; holes.forEach(h=>{h.up=false;h.ttl=0;}); disableHostRestart(); draw(); }
 
     canvas.addEventListener('mousedown', onClick);
     document.addEventListener('keydown', onKey, { passive:false });

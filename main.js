@@ -1227,6 +1227,8 @@ class GameView {
             autoItemEnabled,
             autoItemCount,
             satietySystemActive,
+            spUnlocked,
+            canGainSp,
             hasNegativeStatusAilment,
             throwTargetsAvailable,
             playerDomainAllowPotionThrow,
@@ -1248,6 +1250,7 @@ class GameView {
             autoItemToggle,
             skillCharmList,
             eatPotion30Btn,
+            offerPotion30Btn,
             cleansePotion30Btn,
             throwPotion30Btn
         } = this.elements;
@@ -1315,6 +1318,10 @@ class GameView {
         }
         if (skillCharmList) renderSkillCharmInventory(skillCharmCounts);
         if (eatPotion30Btn) eatPotion30Btn.style.display = satietySystemActive ? '' : 'none';
+        if (offerPotion30Btn) {
+            offerPotion30Btn.style.display = spUnlocked ? '' : 'none';
+            offerPotion30Btn.disabled = !spUnlocked || !canGainSp || potion30Count <= 0;
+        }
         if (cleansePotion30Btn) {
             const lacksPotion = potion30Count <= 0;
             cleansePotion30Btn.disabled = lacksPotion || !hasNegativeStatusAilment;
@@ -1490,9 +1497,8 @@ class GameView {
 }
 
 class GamePresenter {
-    constructor({ view, engine }) {
+    constructor({ view }) {
         this.view = view;
-        this.engine = engine;
         this.prevHp = 100;
         this.prevExp = 0;
         this.prevSp = 0;
@@ -1524,6 +1530,7 @@ class GamePresenter {
     }
 
     openModal(el) {
+        if (el !== this.view.elements.rareChestModal && (!playerTurn || !canUseBoard())) return;
         this.view.openModal(el);
     }
 
@@ -1614,12 +1621,12 @@ class GamePresenter {
 
     hideRunResult() {
         this.view.hideRunResult();
+        this.runResultState = null;
     }
 
     handleRunResultPrimaryAction() {
         const state = this.runResultState;
         this.hideRunResult();
-        this.runResultState = null;
         if (state?.onReturn) {
             state.onReturn();
         }
@@ -1628,7 +1635,6 @@ class GamePresenter {
     handleRunResultRetryAction() {
         const state = this.runResultState;
         this.hideRunResult();
-        this.runResultState = null;
         if (state?.onRetry) {
             state.onRetry();
         } else if (state?.onReturn) {
@@ -1686,58 +1692,21 @@ const noiseUiState = {
 let autoItemCheckScheduled = false;
 let lastRunResultSummary = null;
 let isGameOver = false;
+let gameLoopRunning = false;
+let playerTurn = false;
 const createGameOverSequenceState = () => ({
     active: false,
-    burstTimeoutId: null,
-    overlayTimeoutId: null,
-    causeMessage: '',
     origin: null,
     startedAt: 0,
 });
 
 class GameEngine {
-    constructor({ onEvent } = {}) {
-        this.onEvent = typeof onEvent === 'function' ? onEvent : null;
-        this.listeners = new Map();
+    constructor() {
         this.currentRunContext = null;
         this.gameOverSequence = createGameOverSequenceState();
         this.difficulty = 'Normal';
         this.selectedWorld = 'A';
         this.selectedDungeonBase = 1;
-    }
-
-    on(eventName, handler) {
-        if (typeof handler !== 'function') return () => {};
-        const list = this.listeners.get(eventName) || [];
-        list.push(handler);
-        this.listeners.set(eventName, list);
-        return () => {
-            const next = (this.listeners.get(eventName) || []).filter(fn => fn !== handler);
-            if (next.length) {
-                this.listeners.set(eventName, next);
-            } else {
-                this.listeners.delete(eventName);
-            }
-        };
-    }
-
-    emit(eventName, payload) {
-        if (this.onEvent) {
-            try {
-                this.onEvent(eventName, payload);
-            } catch (error) {
-                console.warn('[GameEngine] event callback failed', error);
-            }
-        }
-        const handlers = this.listeners.get(eventName);
-        if (!handlers?.length) return;
-        handlers.forEach(handler => {
-            try {
-                handler(payload);
-            } catch (error) {
-                console.warn(`[GameEngine] handler failed for ${eventName}`, error);
-            }
-        });
     }
 
     beginDungeonRunContext(meta = {}) {
@@ -1765,13 +1734,11 @@ class GameEngine {
                 ...meta
             }
         };
-        this.emit('runContextStarted', { context: this.currentRunContext });
         return this.currentRunContext;
     }
 
     resetDungeonRunContext() {
         this.currentRunContext = null;
-        this.emit('runContextReset');
     }
 
     isDungeonRunActive() {
@@ -1788,15 +1755,21 @@ class GameEngine {
                 }
                 break;
             }
+            case 'healing_item_used': {
+                const { metrics } = this.currentRunContext;
+                const item = payload?.item || 'unknown';
+                metrics.healingItemsUsed += 1;
+                metrics.healingBreakdown[item] = (metrics.healingBreakdown[item] || 0) + 1;
+                break;
+            }
             default:
                 break;
         }
-        this.emit('runEventTracked', { type, payload });
     }
 }
 
 const engine = new GameEngine();
-const gamePresenter = new GamePresenter({ view: gameView, engine });
+const gamePresenter = new GamePresenter({ view: gameView });
 
 const RUN_RESULT_REASON_KEYS = Object.freeze({
     gameOver: 'ui.runResult.reason.gameOver',
@@ -1833,7 +1806,7 @@ const RARE_CHEST_CONFIG = Object.freeze({
 });
 
 function readControlsCheatsheetHiddenPreference() {
-    if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    if (typeof window === 'undefined') {
         return false;
     }
     try {
@@ -1845,7 +1818,7 @@ function readControlsCheatsheetHiddenPreference() {
 }
 
 function persistControlsCheatsheetHiddenPreference(hidden) {
-    if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    if (typeof window === 'undefined') {
         return;
     }
     try {
@@ -1860,7 +1833,7 @@ function persistControlsCheatsheetHiddenPreference(hidden) {
 }
 
 function readControlsCheatsheetCollapsedPreference() {
-    if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    if (typeof window === 'undefined') {
         return false;
     }
     try {
@@ -1872,7 +1845,7 @@ function readControlsCheatsheetCollapsedPreference() {
 }
 
 function persistControlsCheatsheetCollapsedPreference(collapsed) {
-    if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    if (typeof window === 'undefined') {
         return;
     }
     try {
@@ -1889,6 +1862,7 @@ function persistControlsCheatsheetCollapsedPreference(collapsed) {
 function applyControlsCheatsheetHiddenState(hidden) {
     if (!controlsCheatsheet) return;
     controlsCheatsheet.classList.toggle('controls-cheatsheet--hidden', hidden);
+    refreshInGameLayout();
 }
 
 function applyControlsCheatsheetCollapsedState(collapsed) {
@@ -1896,6 +1870,7 @@ function applyControlsCheatsheetCollapsedState(collapsed) {
     controlsCheatsheet.classList.toggle('controls-cheatsheet--collapsed', collapsed);
     controlsCheatsheetContent.hidden = !!collapsed;
     controlsCheatsheetToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    refreshInGameLayout();
 }
 
 function initializeControlsCheatsheetPreference() {
@@ -2110,7 +2085,7 @@ function stopNoiseUiEffects() {
 }
 
 function updateNoiseUiEffects() {
-    const shouldEnable = isNoiseActive();
+    const shouldEnable = gameLoopRunning && isNoiseActive();
     if (shouldEnable) {
         if (!noiseUiState.active) {
             startNoiseUiEffects();
@@ -2154,9 +2129,9 @@ function getAutoItemIntent({ effectiveMaxHp, currentHp, currentSatiety }) {
 }
 
 function requestAutoItemCheck() {
-    if (!autoItemToggle || autoItemCheckScheduled) return;
+    if (!autoItemToggle || autoItemCheckScheduled || !isBoardRunning()) return;
     autoItemCheckScheduled = true;
-    setTimeout(() => {
+    scheduleRunTask(() => {
         autoItemCheckScheduled = false;
         if (!player || isGameOver) return;
         const effectiveMaxHp = getEffectivePlayerMaxHp();
@@ -2238,6 +2213,7 @@ const PLAYER_LEVEL_ATTACK_GAIN = 1;
 const PLAYER_LEVEL_DEFENSE_GAIN = 1;
 const SKILL_EXECUTION_DELAY_MS = 500;
 let logBuffer = [];
+let logScrollScheduled = false;
 const GAME_OVER_BURST_DELAY_MS = 500;
 const GAME_OVER_OVERLAY_DELAY_MS = 1000;
 const GAME_OVER_RESULT_DELAY_MS = 350;
@@ -2365,30 +2341,11 @@ function computeTotalExpForState(level, expRemainder) {
     return (safeLevel - 1) * 1000 + safeRemainder;
 }
 
-function beginDungeonRunContext(meta = {}) {
-    return engine.beginDungeonRunContext(meta);
-}
-
-function resetDungeonRunContext() {
-    engine.resetDungeonRunContext();
-}
-
 function isDungeonRunActive() {
     return engine.isDungeonRunActive();
 }
 
-function trackRunEvent(type, payload) {
-    engine.trackRunEvent(type, payload);
-}
-
 function registerRunHealingItemUse(itemId) {
-    if (engine.currentRunContext) {
-        engine.currentRunContext.metrics.healingItemsUsed += 1;
-        if (!engine.currentRunContext.metrics.healingBreakdown[itemId]) {
-            engine.currentRunContext.metrics.healingBreakdown[itemId] = 0;
-        }
-        engine.currentRunContext.metrics.healingBreakdown[itemId] += 1;
-    }
     recordAchievementEvent('healing_item_used', { item: itemId || 'unknown' });
 }
 
@@ -2484,7 +2441,7 @@ function exitDungeonWithResult(reason, { onReturn, onRetry, cause } = {}) {
     showRunResultOverlay(summary, { onReturn, onRetry });
 }
 
-function generateDomainCrystalsForFloor(recommendedLevel) {
+function generateDomainCrystalsForFloor(recommendedLevel, floors) {
     if (isSandboxActive()) return;
     if (!Number.isFinite(recommendedLevel) || recommendedLevel < 1000) return;
     const playerLevel = Number.isFinite(player?.level) ? player.level : 1;
@@ -2512,7 +2469,7 @@ function generateDomainCrystalsForFloor(recommendedLevel) {
     exclude.push(...chests.map(c => ({ x: c.x, y: c.y })));
 
     const minDist = Math.max(4, Math.floor(Math.min(mapState.width, mapState.height) * 0.08));
-    const positions = pickSpreadFloorPositions(count, minDist, exclude);
+    const positions = pickSpreadFloorPositions(count, minDist, exclude, floors);
 
     domainCrystals = positions.map((pos, index) => {
         const effectId = DOMAIN_EFFECT_ID_LIST[Math.floor(Math.random() * DOMAIN_EFFECT_ID_LIST.length)];
@@ -2585,7 +2542,9 @@ function spawnHatenaBlocks(recommendedLevel, options = {}) {
     domainCrystals.forEach(crystal => exclude.push({ x: crystal.x, y: crystal.y }));
 
     const minDist = Math.max(2, Math.floor(Math.min(mapState.width, mapState.height) * 0.05));
-    const positions = pickSpreadFloorPositions(count, minDist, exclude);
+    // Don't replace motion tiles after the route to the stairs has been checked.
+    const floors = options.floors?.filter(({ x, y }) => !getTileMeta(x, y)?.floorType);
+    const positions = pickSpreadFloorPositions(count, minDist, exclude, floors);
 
     const placed = [];
     for (const pos of positions) {
@@ -2624,30 +2583,26 @@ function adjustPlayerLevel(delta) {
     if (!Number.isFinite(delta) || delta === 0) return 0;
     let changed = 0;
     if (delta > 0) {
-        for (let i = 0; i < delta; i++) {
-            player.level += 1;
-            player.maxHp += PLAYER_LEVEL_HP_GAIN;
-            player.attack += PLAYER_LEVEL_ATTACK_GAIN;
-            player.defense += PLAYER_LEVEL_DEFENSE_GAIN;
-            changed += 1;
-        }
-        player.hp = player.maxHp;
+        changed = Math.ceil(delta);
+        player.level += changed;
+        player.maxHp += changed * PLAYER_LEVEL_HP_GAIN;
+        player.attack += changed * PLAYER_LEVEL_ATTACK_GAIN;
+        player.defense += changed * PLAYER_LEVEL_DEFENSE_GAIN;
+        player.hp = getEffectivePlayerMaxHp();
         player.restoreSatietyToMax();
     } else {
-        const steps = Math.abs(delta);
-        for (let i = 0; i < steps; i++) {
-            if (player.level <= 1) break;
-            player.level -= 1;
-            player.maxHp = Math.max(PLAYER_BASE_MAX_HP, player.maxHp - PLAYER_LEVEL_HP_GAIN);
-            player.attack = Math.max(PLAYER_BASE_ATTACK, player.attack - PLAYER_LEVEL_ATTACK_GAIN);
-            player.defense = Math.max(PLAYER_BASE_DEFENSE, player.defense - PLAYER_LEVEL_DEFENSE_GAIN);
-            changed -= 1;
+        const steps = Math.min(Math.ceil(Math.abs(delta)), Math.max(0, player.level - 1));
+        if (steps > 0) {
+            player.level -= steps;
+            player.maxHp = Math.max(PLAYER_BASE_MAX_HP, player.maxHp - steps * PLAYER_LEVEL_HP_GAIN);
+            player.attack = Math.max(PLAYER_BASE_ATTACK, player.attack - steps * PLAYER_LEVEL_ATTACK_GAIN);
+            player.defense = Math.max(PLAYER_BASE_DEFENSE, player.defense - steps * PLAYER_LEVEL_DEFENSE_GAIN);
         }
-        player.hp = Math.min(player.hp, player.maxHp);
+        changed = steps ? -steps : 0;
+        enforceEffectiveHpCap();
         player.recalculateSatietyMax({ clampCurrent: true });
     }
     if (changed !== 0) {
-        enforceEffectiveHpCap();
         updatePlayerSpCap({ silent: false });
         refreshGeneratorHazardSuppression();
         markUiDirty();
@@ -2748,6 +2703,14 @@ function hatenaSummonEnemiesAroundPlayer(recommendedLevel) {
     return spawned;
 }
 
+function applyPlayerDamage(amount, source, enemy = null) {
+    if (isGameOver || !(amount > 0)) return;
+    player.hp = Math.max(0, player.hp - amount);
+    const event = { amount, source };
+    if (enemy) event.enemy = sanitizeEnemySummary(enemy);
+    recordAchievementEvent('damage_taken', event);
+}
+
 function hatenaApplyBombDamage(ratio = 0.8) {
     const clampRatio = Math.max(0, Number(ratio) || 0);
     if (clampRatio <= 0) return { outcome: 'none', amount: 0 };
@@ -2787,7 +2750,7 @@ function hatenaApplyBombDamage(ratio = 0.8) {
         return { outcome: 'healed', amount: healed };
     }
     const damage = hazardResult.amount;
-    player.hp = Math.max(0, player.hp - damage);
+    applyPlayerDamage(damage, 'hatena-bomb');
     addMessage({
         key: 'game.events.hatena.bombDamage',
         fallback: '爆発で{amount}のダメージ！',
@@ -3117,7 +3080,7 @@ function triggerHatenaBlock(block) {
     }
 
     markUiDirty();
-    if (!isSandboxActive()) saveAll();
+    scheduleSaveAll();
 }
 
 function sanitizeEnemySummary(enemy) {
@@ -3349,8 +3312,6 @@ const lastSkillsSpDisplay = {
     text: null,
     ratio: null,
 };
-
-let pendingSkillTimeout = null;
 
 function nearlyEqual(a, b, epsilon = FLOAT_EPSILON) {
     const left = Number.isFinite(a) ? a : 0;
@@ -3971,6 +3932,10 @@ let __miniManifest = null; // [{id,name,entry,version,author,icon,description}]
 let __miniGameRegistry = {}; // id -> def
 let __miniGameWaiters = {};  // id -> [resolve]
 let __currentMini = null;    // runtime
+let __miniSession = null;   // Token and immutable game ID, including while loading.
+let __miniAwardDepth = 0;
+let __miniAwardFrame = null;
+let __miniPendingBadge = 0;
 let __miniSessionExp = 0;    // セッション内の獲得EXP純増減
 let __miniPaused = false;
 
@@ -6670,6 +6635,7 @@ function captureSandboxSnapshot() {
 
 function restoreSandboxSnapshotIfNeeded() {
     if (!sandboxRuntime.active) return;
+    resetSandboxInteractiveState();
     const snap = sandboxRuntime.snapshot;
     if (snap?.player) {
         const savedPlayer = snap.player;
@@ -6694,7 +6660,6 @@ function restoreSandboxSnapshotIfNeeded() {
     sandboxRuntime.config = null;
     sandboxRuntime.snapshot = null;
     sandboxRuntime.expNoticeShown = false;
-    resetSandboxInteractiveState();
     sandboxGimmicks = [];
 }
 
@@ -6703,6 +6668,10 @@ function startSandboxGame(rawConfig) {
     const validation = validateSandboxConfig(sanitized);
     if (validation.errors.length) {
         return { ok: false, errors: validation.errors, warnings: validation.warnings };
+    }
+    flushPendingSave();
+    if (isGameScreenVisible()) {
+        showSelectionScreen({ refillHp: false, rebuildSelection: false });
     }
     captureSandboxSnapshot();
     sandboxRuntime.config = validation.config;
@@ -6739,31 +6708,13 @@ function startSandboxGame(rawConfig) {
     resetPlayerStatusEffects();
     enforceEffectiveHpCap();
 
-    isGameOver = false;
-    playerTurn = true;
-
     currentMode = 'sandbox';
     restoreRandom();
     const initialMap = ensureSandboxCurrentMap();
     dungeonLevel = initialMap?.floor || 1;
     updateMapSize();
 
-    if (selectionScreen) selectionScreen.style.display = 'none';
-    if (gameScreen) gameScreen.style.display = 'block';
-    enterInGameLayout();
-
-    setTimeout(() => {
-        resizeCanvasToStage();
-        generateLevel();
-        markUiDirty();
-        try {
-            addMessage({
-                key: 'game.events.sandbox.started',
-                fallback: 'サンドボックスを開始しました。経験値は獲得できません。'
-            });
-        } catch {}
-        startGameLoop();
-    }, 100);
+    startDungeonBoard();
 
     return { ok: true, errors: [], warnings: [] };
 }
@@ -6841,15 +6792,17 @@ function resizeCanvasToStage() {
     canvas.width = rect.width;
     canvas.height = rect.height;
 }
+// 操作ガイドの開閉時も、ツールバーの実測値を反映してから盤面を測り直す。
+function refreshInGameLayout() {
+    if (!document.body.classList.contains('in-game')) return;
+    const tb = document.getElementById('dungeontoolbar');
+    const h = tb ? Math.ceil(tb.getBoundingClientRect().height) : 0;
+    document.documentElement.style.setProperty('--toolbar-height', h + 'px');
+    resizeCanvasToStage();
+}
 resizeCanvasToStage();
-window.addEventListener('resize', resizeCanvasToStage);
 window.addEventListener('resize', () => {
-    // in-game 時はツールバーの高さを再計測して反映
-    if (document.body.classList.contains('in-game')) {
-        const tb = document.getElementById('dungeontoolbar');
-        const h = tb ? Math.ceil(tb.getBoundingClientRect().height) : 0;
-        document.documentElement.style.setProperty('--toolbar-height', h + 'px');
-    }
+    refreshInGameLayout();
     // 選択画面フッター高さも再計測
     measureSelectionFooterHeight();
     // BlockDim リストの高さも更新
@@ -6867,13 +6820,11 @@ function enterInGameLayout() {
         document.body.classList.add('in-game');
         const tb = document.getElementById('dungeontoolbar');
         if (tb) {
+            tb.inert = false;
             tb.style.display = 'grid';
         }
-        const h = tb ? Math.ceil(tb.getBoundingClientRect().height) : 0;
-        document.documentElement.style.setProperty('--toolbar-height', h + 'px');
-        // 可視化時にキャンバスを再調整
-        setTimeout(resizeCanvasToStage, 0);
         updateGodConsoleAvailability();
+        refreshInGameLayout();
     } catch {}
 }
 function leaveInGameLayout() {
@@ -6890,53 +6841,47 @@ function leaveInGameLayout() {
     } catch {}
 }
 
-// 探索画面での矢印キーによるスクロール抑止
 function isGameScreenVisible() {
     return gameScreen && gameScreen.style.display !== 'none';
 }
-window.addEventListener('keydown', (e) => {
-    if (!isGameScreenVisible()) return;
-    if (isAnyModalOpen()) return; // モーダル中はスクロールや入力を妨げない
-    const k = e.key;
-    if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight') {
-        e.preventDefault();
-    }
-}, { passive: false });
+
+function isBoardRunning() {
+    return gameLoopRunning && isGameScreenVisible() && !isGameOver && !gamePresenter.hasRunResultOverlay();
+}
+
+function canUseBoard() {
+    return isBoardRunning() && !isAnyModalOpen() && !sandboxInteractiveState.panelOpen && !godConsoleState.open;
+}
 
 // 選択画面を表示する共通関数（全経路統一）
 function showSelectionScreen(opts = {}) {
     const {
-        stopLoop = true,
         refillHp = true,
         resetModeToNormal = true,
         rebuildSelection = true,
     } = opts;
 
-    try {
-        if (stopLoop) stopGameLoop();
-    } catch {}
+    stopGameLoop();
+    if (isDungeonRunActive()) engine.resetDungeonRunContext();
+    if (gamePresenter.hasRunResultOverlay()) hideRunResultOverlay();
 
+    const returningFromSandbox = isSandboxActive();
+    domainCrystals = [];
     restoreSandboxSnapshotIfNeeded();
-
-    // 選択画面に戻る前にモーダルを確実に閉じる
-    closeModal(itemsModal);
-    closeModal(skillsModal);
-    closeModal(statusModal);
-    closeModal(enemyInfoModal);
-    closeModal(rareChestModal);
 
     // 画面表示切り替え
     if (gameScreen) gameScreen.style.display = 'none';
     leaveInGameLayout();
     if (selectionScreen) selectionScreen.style.display = 'flex';
+    if (__achievementsTabInitialized) safeAchievementRefresh();
     updateSandboxInteractivePrivilege();
 
     // 状態のリセット
-    if (refillHp) {
+    const recoverPlayer = refillHp && !returningFromSandbox;
+    if (recoverPlayer) {
         resetPlayerStatusEffects();
-        player.hp = player.maxHp;
+        player.hp = getEffectivePlayerMaxHp();
         player.restoreSatietyToMax();
-        enforceEffectiveHpCap(); // Apply cap after clearing debuffs so full heal sticks
     }
     isGameOver = false;
     satietySystemActive = false;
@@ -6952,6 +6897,7 @@ function showSelectionScreen(opts = {}) {
     }
     // フッター高さを反映
     refreshSatietyActivation({ notify: false });
+    if (recoverPlayer) saveAll();
     setTimeout(measureSelectionFooterHeight, 0);
 }
 
@@ -8217,7 +8163,7 @@ function handlePassiveOrbAcquisition(orbId, nextCount, delta, source, opts = {})
         delta
     });
     markUiDirty();
-    saveAll();
+    scheduleSaveAll();
     return { label, detail };
 }
 
@@ -8532,6 +8478,7 @@ function applyPassiveDamageReduction(type, baseValue) {
 
 function computeStatusInflictionChance(effectId, baseChance = 1) {
     if (typeof effectId === 'string' && effectId) {
+        if (!NEGATIVE_STATUS_EFFECT_IDS.includes(effectId)) return baseChance;
         return applyPassiveChanceMultiplier(`status:${effectId}`, baseChance);
     }
     return applyPassiveChanceMultiplier('status', baseChance);
@@ -8642,7 +8589,7 @@ class BaseStatusEffect {
         if (isSandboxGodModeEnabled()) {
             return false;
         }
-        if (isSkillEffectActive('statusGuard')) {
+        if (NEGATIVE_STATUS_EFFECT_IDS.includes(this.id) && isSkillEffectActive('statusGuard')) {
             if (!silent) {
                 addMessage({
                     key: 'game.events.skills.statusGuarded',
@@ -8748,7 +8695,7 @@ class PoisonStatusEffect extends BaseStatusEffect {
             }
         } else {
             const damage = statusResult.amount;
-            player.hp = Math.max(0, player.hp - damage);
+            applyPlayerDamage(damage, 'poison-status');
             const damageDisplay = formatNumberLocalized(damage);
             addMessage(translate('messages.domain.poisonDamage', { amount: damageDisplay }));
             addPopup(player.x, player.y, `-${Math.min(damage, 999999999)}${damage > 999999999 ? '+' : ''}`, '#94d82d');
@@ -8854,10 +8801,10 @@ class SkillEffect {
             delete skillState.pendingTickSkip[this.id];
             return false;
         }
-        const next = Math.max(0, Math.floor(turns - 1));
-        effects[this.id] = next;
-        if (next === 0 && this.def?.expireMessage) {
-            addMessage(this.def.expireMessage);
+        if (turns <= 1) {
+            this.expire(target);
+        } else {
+            effects[this.id] = turns - 1;
         }
         return true;
     }
@@ -9275,12 +9222,7 @@ function skipTurnDueToParalysis() {
     if (!alive || isGameOver) {
         return true;
     }
-    if (!isGameOver && gameLoopRunning) {
-        playerTurn = false;
-        setTimeout(enemyTurn, 100);
-    } else if (!isGameOver) {
-        playerTurn = true;
-    }
+    scheduleEnemyTurn();
     return true;
 }
 
@@ -10058,27 +10000,39 @@ function selectOption(listEl, key, opts = {}) {
     }
 }
 
-function applyDamageToEnemyFromSkill(enemy, damage, { crit = false, popupColor = '#ffffff', popupSuffix = '', killMessage = { key: 'messages.skills.genericKill', fallback: '敵を倒した！' } } = {}) {
-    if (!enemy) return false;
-    const clamped = Math.max(0, Math.floor(Number(damage) || 0));
-    enemy.hp -= clamped;
-    const popupValue = `${crit ? '!' : ''}${Math.min(clamped, 999999999)}${clamped > 999999999 ? '+' : ''}${popupSuffix}`;
-    if (enemy.hp <= 0) {
-        if (killMessage) addMessage(killMessage);
-        addPopup(enemy.x, enemy.y, `${popupValue}☠`, popupColor, 1.3);
-        addDefeatedEnemy(enemy);
-        gainSp(1, { silent: true });
-        grantExpFromEnemy(enemy.level || 1, enemy.boss || false);
-        if (enemy.boss) {
-            tryGrantBossPassiveOrbReward();
-        }
-        if (enemy.boss) bossAlive = false;
-        const idx = enemies.indexOf(enemy);
-        if (idx >= 0) enemies.splice(idx, 1);
-        return true;
+function applyEnemyDamage(enemy, amount, method, killMessage = {
+    key: 'game.events.combat.enemyDefeated',
+    fallback: '敵を倒した！'
+}) {
+    if (!enemy || enemy.hp <= 0 || !(amount > 0)) return false;
+    const killed = amount >= enemy.hp;
+    if (killed) {
+        const index = enemies.indexOf(enemy);
+        if (index < 0) return false;
+        enemies.splice(index, 1);
+        if (enemy.boss) bossAlive = enemies.some(other => other.boss);
     }
-    addPopup(enemy.x, enemy.y, popupValue, popupColor, crit ? 1.15 : 1.1);
-    return false;
+    enemy.hp = killed ? 0 : enemy.hp - amount;
+    const summary = sanitizeEnemySummary(enemy);
+    recordAchievementEvent('damage_dealt', { amount, enemy: summary, method });
+    if (!killed) return false;
+
+    if (killMessage) addMessage(killMessage);
+    addDefeatedEnemy(enemy);
+    // boss: true increments both totals. A separate boss_defeated would double count.
+    recordAchievementEvent('enemy_defeated', { boss: !!enemy.boss, level: enemy.level, enemy: summary });
+    gainSp(1, { silent: true });
+    // Check the level before the kill's EXP can make the player ineligible.
+    if (enemy.boss) tryGrantBossPassiveOrbReward();
+    grantExpFromEnemy(enemy.level || 1, !!enemy.boss);
+    return true;
+}
+
+function applyDamageToEnemyFromSkill(enemy, damage, { crit = false, popupColor = '#ffffff', killMessage } = {}) {
+    const killed = applyEnemyDamage(enemy, damage, 'skill', killMessage);
+    const popupValue = `${crit ? '!' : ''}${Math.min(damage, 999999999)}${damage > 999999999 ? '+' : ''}${killed ? '☠' : ''}`;
+    addPopup(enemy.x, enemy.y, popupValue, popupColor, killed ? 1.3 : crit ? 1.15 : 1.1);
+    return killed;
 }
 
 function computePlayerSkillDamage(enemy, { multiplier = 1, sureHit = false, allowHighLevel = false, sureHitLevelGap = SP_HIGH_LEVEL_SUPPRESS_GAP } = {}) {
@@ -10188,12 +10142,7 @@ function findWarpDestinationNearStairs() {
 function commitSkillAction() {
     const alive = onPlayerActionCommitted({ type: 'skill' });
     if (!alive) return;
-    if (!isGameOver && gameLoopRunning) {
-        playerTurn = false;
-        setTimeout(enemyTurn, 100);
-    } else if (!isGameOver) {
-        playerTurn = true;
-    }
+    scheduleEnemyTurn();
 }
 
 function canBreakWallInFront() {
@@ -10287,18 +10236,13 @@ function attemptUseSkill(def) {
         addMessage({ key: 'messages.skills.notEnoughSp', fallback: 'SPが不足している。' });
         return;
     }
-    if (pendingSkillTimeout) {
-        clearTimeout(pendingSkillTimeout);
-        pendingSkillTimeout = null;
-    }
     if (skillsModal) {
         closeModal(skillsModal);
     }
     playerTurn = false;
     markSkillsListDirty();
     markUiDirty();
-    pendingSkillTimeout = setTimeout(() => {
-        pendingSkillTimeout = null;
+    scheduleRunTask(() => {
         let success = false;
         try {
             success = !!def.action();
@@ -11208,10 +11152,11 @@ function runSingleBlockDimDungeonTest(genType, seed, mixedPool) {
     currentGeneratorHazards.poisonFogActive = false;
     currentGeneratorHazards.noiseActive = false;
     updateMapSize();
-    prepareFixedMapDimensionsIfNeeded();
     reseedBlockDimForFloor();
     try {
-        generateMap();
+        const generationError = generateMap();
+        // A playable fallback is not a passing test of the failed generator.
+        if (generationError) throw generationError;
     } finally {
         restoreRandom();
     }
@@ -11530,8 +11475,8 @@ function addBookmarkFromCurrent() {
     // cap size
     if (blockDimBookmarks.length > 100) blockDimBookmarks.length = 100;
     renderHistoryAndBookmarks();
-    saveAll();
     recordAchievementEvent('blockdim_bookmark', { key: entry.key, level: entry.level, type: entry.type, nested: entry.nested });
+    saveAll();
 }
 
 function pushGateHistoryFromCurrent() {
@@ -11555,7 +11500,6 @@ function pushGateHistoryFromCurrent() {
     blockDimHistory = [entry, ...blockDimHistory.filter(e => e.key !== entry.key)];
     if (blockDimHistory.length > 200) blockDimHistory.length = 200;
     renderHistoryAndBookmarks();
-    saveAll();
     recordAchievementEvent('blockdim_gate', { key: entry.key, level: entry.level, type: entry.type, nested: entry.nested });
 }
 
@@ -11572,6 +11516,7 @@ function initAchievementUiOnce() {
     try {
         window.AchievementSystem.initUI({
             root: tabAchievements,
+            screen: selectionScreen,
             list: achievementsList,
             customList: customAchievementList,
             customForm: customAchievementForm,
@@ -11625,9 +11570,7 @@ function setupAchievementsSubtabs() {
                 entry.panel.hidden = !on;
             }
         }
-        if (which === 'stats') {
-            try { window.AchievementSystem?.refresh?.(); } catch {}
-        }
+        if (__achievementsTabInitialized) safeAchievementRefresh();
     }
     achievementsSubtabBtnAchievements?.addEventListener('click', () => activate('achievements'));
     achievementsSubtabBtnStats?.addEventListener('click', () => activate('stats'));
@@ -11654,8 +11597,9 @@ function setupTabs() {
             panel.style.display = on ? '' : 'none';
         }
         if (which === 'achievements') {
-            initAchievementUiOnce();
-            if (__achievementsTabInitialized) {
+            if (!__achievementsTabInitialized) {
+                initAchievementUiOnce();
+            } else {
                 hideAchievementsFallback();
                 try {
                     window.AchievementSystem?.refresh?.();
@@ -13048,11 +12992,6 @@ function refreshModMakerPreview() {
     updateModMakerOutputView(buildModMakerOutput());
 }
 
-if (window.ModMakerTool) {
-    window.ModMakerTool.getState = () => getModMakerStateSnapshot();
-    window.ModMakerTool.setState = (snapshot) => applyModMakerStateSnapshot(snapshot);
-}
-
 function formatAlgorithmLines(code) {
     const normalized = (code || '').replace(/\r\n/g, '\n').trim();
     if (!normalized) {
@@ -13539,28 +13478,49 @@ function applyMiniShortcutStateSnapshot(snapshot) {
     }
 }
 
-function applyGameStateSnapshot(snapshot, options = {}) {
-    if (!snapshot || typeof snapshot !== 'object') return;
-    const applyUI = options.applyUI !== false;
-
-    try {
-        if (window.AchievementSystem && typeof window.AchievementSystem.importState === 'function') {
-            window.AchievementSystem.importState(snapshot.achievements || null);
-        }
-    } catch (err) {
-        console.warn('Failed to import achievement snapshot', err);
+// 旧 save.json には版番号・スキル・玉などがない。全体データや欠損した
+// プレイヤーを既定値として取り込まないよう、実績を含む状態変更の前に判定する。
+function validateGameStateSnapshot(snapshot) {
+    const record = value => value && typeof value === 'object' && !Array.isArray(value);
+    if (!record(snapshot) || 'game' in snapshot || 'tools' in snapshot ||
+        (snapshot.version !== undefined && snapshot.version !== 1)) {
+        throw new Error('Expected game save, not full backup');
     }
+    const p = snapshot.player;
+    if (!record(p) || !Number.isFinite(p.level) || p.level < 1 || !Number.isFinite(p.maxHp) || p.maxHp < 1 ||
+        !Number.isFinite(p.hp) || (p.exp !== undefined && !Number.isFinite(p.exp))) {
+        throw new Error('Invalid saved player');
+    }
+    const maps = [
+        p.inventory, p.inventory?.passiveOrbs, p.inventory?.skillCharms, p.statusEffects, snapshot.achievements,
+        snapshot.skillState, snapshot.skillState?.effects, snapshot.skillState?.pendingTickSkip,
+        snapshot.miniExp, snapshot.miniExp?.records, snapshot.blockDim
+    ];
+    const lists = [snapshot.blockDimHistory, snapshot.blockDimBookmarks];
+    const labels = [snapshot.selectedWorld, snapshot.difficulty, snapshot.mode];
+    if ((snapshot.dungeonLevel !== undefined && !Number.isFinite(snapshot.dungeonLevel)) ||
+        (snapshot.selectedDungeonBase != null && !Number.isFinite(snapshot.selectedDungeonBase)) ||
+        labels.some(v => v != null && typeof v !== 'string') ||
+        maps.some(v => v != null && !record(v)) ||
+        lists.some(v => v != null && (!Array.isArray(v) || !v.every(record)))) {
+        throw new Error('Invalid game state');
+    }
+}
+
+function applyGameStateSnapshot(snapshot, options = {}) {
+    validateGameStateSnapshot(snapshot);
+    const applyUI = options.applyUI !== false;
+    window.AchievementSystem?.importState?.(snapshot.achievements || null);
 
     dungeonLevel = Math.max(1, Math.floor(Number(snapshot.dungeonLevel) || 1));
 
-    const playerSnap = deepClone(snapshot.player || {});
+    const playerSnap = snapshot.player;
     const invSnap = playerSnap.inventory || {};
-    player.level = Math.max(1, Math.floor(Number(playerSnap.level) || player.level || 1));
-    player.exp = Number(playerSnap.exp) || 0;
-    player.maxHp = Math.max(1, Math.floor(Number(playerSnap.maxHp) || player.maxHp || 100));
-    const snapshotHp = Number(playerSnap.hp);
-    const normalizedHp = Number.isFinite(snapshotHp) ? snapshotHp : player.maxHp;
-    player.hp = Math.max(0, Math.min(player.maxHp, Math.floor(normalizedHp)));
+    player.level = Math.floor(playerSnap.level);
+    player.exp = playerSnap.exp ?? 0;
+    player.maxHp = Math.floor(playerSnap.maxHp);
+    // 玉と状態異常の復元前に基礎最大HPで切り捨てない。
+    player.hp = playerSnap.hp;
     if (Number.isFinite(playerSnap.satietySystemStartLevel)) {
         player.satietySystemStartLevel = Math.max(1, Math.floor(Number(playerSnap.satietySystemStartLevel)));
     } else {
@@ -13570,11 +13530,11 @@ function applyGameStateSnapshot(snapshot, options = {}) {
     player.satiety = Number.isFinite(satietySnap) ? satietySnap : SATIETY_BASE_MAX;
     player.sp = Math.max(0, Number(playerSnap.sp) || 0);
     player.maxSp = Math.max(0, Number(playerSnap.maxSp) || 0);
-    player.attack = Math.max(0, Math.floor(Number(playerSnap.attack) || player.attack || 0));
-    player.defense = Math.max(0, Math.floor(Number(playerSnap.defense) || player.defense || 0));
-    if (typeof playerSnap.facing === 'string') player.facing = playerSnap.facing;
-    if (Number.isFinite(playerSnap.x)) player.x = playerSnap.x;
-    if (Number.isFinite(playerSnap.y)) player.y = playerSnap.y;
+    player.attack = Number.isFinite(playerSnap.attack) ? Math.max(0, Math.floor(playerSnap.attack)) : 10;
+    player.defense = Number.isFinite(playerSnap.defense) ? Math.max(0, Math.floor(playerSnap.defense)) : 10;
+    player.facing = typeof playerSnap.facing === 'string' ? playerSnap.facing : 'down';
+    player.x = Number.isFinite(playerSnap.x) ? playerSnap.x : 0;
+    player.y = Number.isFinite(playerSnap.y) ? playerSnap.y : 0;
     const skillCharmSnap = invSnap.skillCharms && typeof invSnap.skillCharms === 'object' ? invSnap.skillCharms : null;
     const skillCharmStore = {};
     if (skillCharmSnap) {
@@ -13608,33 +13568,32 @@ function applyGameStateSnapshot(snapshot, options = {}) {
     } else {
         resetPlayerStatusEffects();
     }
-    ensureSkillEffectContainer();
-    if (snapshot.skillState && typeof snapshot.skillState === 'object') {
-        if (snapshot.skillState.effects && typeof snapshot.skillState.effects === 'object') {
-            for (const key of Object.keys(SKILL_EFFECT_DEFS)) {
-                const value = snapshot.skillState.effects[key];
-                skillState.effects[key] = Math.max(0, Math.floor(Number(value) || 0));
-            }
-        }
-        if (snapshot.skillState.pendingTickSkip && typeof snapshot.skillState.pendingTickSkip === 'object') {
-            skillState.pendingTickSkip = Object.create(null);
-            for (const key of Object.keys(snapshot.skillState.pendingTickSkip)) {
-                if (snapshot.skillState.pendingTickSkip[key]) skillState.pendingTickSkip[key] = true;
-            }
-        } else {
-            skillState.pendingTickSkip = Object.create(null);
+    skillState.pendingTickSkip = Object.create(null);
+    for (const id of SKILL_EFFECT_IDS) {
+        const remaining = Number(snapshot.skillState?.effects?.[id]);
+        skillState.effects[id] = Number.isFinite(remaining) ? Math.max(0, Math.floor(remaining)) : 0;
+        if (skillState.effects[id] && snapshot.skillState?.pendingTickSkip?.[id]) {
+            skillState.pendingTickSkip[id] = true;
         }
     }
-    const satietyCap = player.recalculateSatietyMax({ clampCurrent: false });
-    player.satiety = Math.max(0, Math.min(satietyCap, Number(player.satiety)));
 
-    enforceEffectiveHpCap();
+    engine.selectedWorld = snapshot.selectedWorld || 'A';
+    engine.selectedDungeonBase = snapshot.selectedDungeonBase ?? 1;
+    engine.difficulty = snapshot.difficulty || 'Normal';
+    currentMode = snapshot.mode || 'normal';
+    if (player.hp <= 0) {
+        // ゲームオーバー演出中のセーブも結果画面から戻った時と同じ状態で再開。
+        dungeonLevel = 1;
+        currentMode = 'normal';
+        resetPlayerStatusEffects();
+        player.restoreSatietyToMax();
+        player.hp = getEffectivePlayerMaxHp();
+    } else {
+        player.recalculateSatietyMax();
+        enforceEffectiveHpCap();
+    }
     updatePlayerSpCap({ silent: true });
 
-    if (snapshot.selectedWorld) engine.selectedWorld = snapshot.selectedWorld;
-    if (typeof snapshot.selectedDungeonBase !== 'undefined') engine.selectedDungeonBase = snapshot.selectedDungeonBase;
-    if (snapshot.difficulty) engine.difficulty = snapshot.difficulty;
-    if (snapshot.mode) currentMode = snapshot.mode;
     if (typeof snapshot.selectionFooterCollapsed === 'boolean') selectionFooterCollapsed = snapshot.selectionFooterCollapsed;
 
     const blockDimSnap = snapshot.blockDim;
@@ -13725,37 +13684,135 @@ function applyGameStateSnapshot(snapshot, options = {}) {
     }
 }
 
-// 一元的なセーブ
-function saveAll() {
-    if (isSandboxActive()) return;
+const GAME_SAVE_KEY = 'roguelike_save_v1';
+// undefined: 未読・アクセス不可、null: 新規、文字列: このタブが最後に読んだ/書いた原文。
+let gameSaveBaseline;
+let gameSaveBlocked = true;
+let lastSaveWarning = null;
+
+function gameSaveError(key) {
+    const message = translate('game.events.data.' + key);
+    return Object.assign(new Error(message), { userMessage: message });
+}
+
+function reportSaveFailure(error) {
+    const message = error.userMessage || translate('game.events.data.writeFailed');
+    if (message === lastSaveWarning) return;
+    lastSaveWarning = message;
+    console.warn('[Save]', error);
+    addMessage(message);
+    window.alert(message);
+}
+
+function assertSaveUnchanged() {
+    let current;
     try {
-        const snapshot = getGameStateSnapshot();
-        localStorage.setItem('roguelike_save_v1', JSON.stringify(snapshot));
-    } catch {}
+        current = localStorage.getItem(GAME_SAVE_KEY);
+    } catch {
+        throw gameSaveError('storageUnavailable');
+    }
+    if (gameSaveBaseline === undefined) throw gameSaveError('storageUnavailable');
+    if (current !== gameSaveBaseline) throw gameSaveError('conflict');
+}
+
+function writeGameSnapshot() {
+    const data = getGameStateSnapshot();
+    validateGameStateSnapshot(data);
+    const raw = JSON.stringify(data);
+    // storage イベントの到着を待たず、削除も含めて書き込み直前に再確認する。
+    assertSaveUnchanged();
+    if (raw !== gameSaveBaseline) {
+        try {
+            localStorage.setItem(GAME_SAVE_KEY, raw);
+        } catch {
+            throw gameSaveError('writeFailed');
+        }
+        gameSaveBaseline = raw;
+    }
+    lastSaveWarning = null;
+}
+
+function saveAll() {
+    __pendingSaveRequest = null;
+    if (__pendingMiniSaveTimer !== null) {
+        clearTimeout(__pendingMiniSaveTimer);
+        __pendingMiniSaveTimer = null;
+    }
+    if (isSandboxActive() || isSandboxGodModeEnabled() || gameSaveBlocked) return false;
+    try {
+        writeGameSnapshot();
+        return true;
+    } catch (error) {
+        reportSaveFailure(error);
+        return false;
+    }
+}
+
+// ゲーム単体・全体インポートで同じ検証と保存経路を使う。
+// 書き込み失敗時に、次の自動保存が失敗したインポートを確定しないよう元に戻す。
+function importGameStateSnapshot(snapshot) {
+    validateGameStateSnapshot(snapshot);
+    if (isSandboxActive() || isSandboxGodModeEnabled() || __miniSession) throw gameSaveError('busy');
+    assertSaveUnchanged();
+    if (gameSaveBlocked && !window.confirm(translate('game.events.data.replaceUnreadable'))) {
+        throw gameSaveError('cancelled');
+    }
+    const previous = getGameStateSnapshot();
+    const previousDomains = domainCrystals;
+    domainCrystals = [];
+    try {
+        applyGameStateSnapshot(snapshot);
+        writeGameSnapshot();
+    } catch (error) {
+        domainCrystals = previousDomains;
+        applyGameStateSnapshot(previous);
+        throw error;
+    }
+    __pendingSaveRequest = null;
+    gameSaveBlocked = false;
+    showSelectionScreen({ refillHp: false, resetModeToNormal: false, rebuildSelection: false });
 }
 
 let __pendingSaveRequest = null;
+let __pendingMiniSaveTimer = null;
+const MINI_SAVE_INTERVAL_MS = 300;
 
-function scheduleSaveAll() {
-    if (isSandboxActive()) return;
-    if (__pendingSaveRequest !== null) return;
-    const finalize = () => {
-        __pendingSaveRequest = null;
-        saveAll();
-    };
-    if (typeof requestIdleCallback === 'function') {
-        __pendingSaveRequest = requestIdleCallback(finalize);
-    } else {
-        __pendingSaveRequest = setTimeout(finalize, 0);
+// 同じ操作の報酬・実績をまとめる。ターン確定などで先に saveAll() したら再保存しない。
+function scheduleSaveAll({ playtimeOnly = false } = {}) {
+    if (isSandboxActive() || __pendingSaveRequest === 'action') return;
+    if (playtimeOnly) {
+        // 時計だけの変化では毎秒書き込まず、次の保存かページ離脱時に含める。
+        if (!__pendingSaveRequest) __pendingSaveRequest = 'playtime';
+        return;
     }
+    if (__miniAwardDepth > 0) {
+        // 報酬の反映は即時、全体保存は頻度を制限。終了・離脱では待たずに保存する。
+        __pendingSaveRequest = 'mini';
+        if (__pendingMiniSaveTimer === null) {
+            __pendingMiniSaveTimer = setTimeout(flushPendingSave, MINI_SAVE_INTERVAL_MS);
+        }
+        return;
+    }
+    __pendingSaveRequest = 'action';
+    queueMicrotask(flushPendingSave);
 }
-// saveAll を直接呼び出している既存の処理は引き続きそのまま利用でき、
-// 必要に応じて scheduleSaveAll() を共有利用可能です。
 
+function flushPendingSave() {
+    if (__pendingSaveRequest) saveAll();
+}
+
+window.addEventListener('pagehide', flushPendingSave);
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flushPendingSave();
+});
+window.scheduleSaveAll = scheduleSaveAll;
 window.getGameStateSnapshot = getGameStateSnapshot;
 window.applyGameStateSnapshot = applyGameStateSnapshot;
-window.getModMakerStateSnapshot = getModMakerStateSnapshot;
-window.applyModMakerStateSnapshot = applyModMakerStateSnapshot;
+window.getModMakerStateSnapshot = () => window.ModMakerTool?.getState
+    ? window.ModMakerTool.getState() : getModMakerStateSnapshot();
+window.applyModMakerStateSnapshot = (snapshot) => window.ModMakerTool?.setState
+    ? window.ModMakerTool.setState(snapshot) : applyModMakerStateSnapshot(snapshot);
+window.importGameStateSnapshot = importGameStateSnapshot;
 
 // カメラ（プレイヤー中心に追従）
 const camera = { x: 0, y: 0 };
@@ -13811,17 +13868,23 @@ function countFloorTiles() {
 }
 
 function ensureMinimumFloors(minTiles = 10) {
-    const floors = countFloorTiles();
-    if (floors >= minTiles) return;
-    // Carve a small room at center as a safety fallback
+    const target = Math.min(minTiles, Math.max(0, mapState.width - 2) * Math.max(0, mapState.height - 2));
+    let floors = countFloorTiles();
+    if (floors >= target) return;
+    // Grow the safety room only when necessary. A 3×3 room alone is short of 10 tiles.
     const cx = Math.floor(mapState.width / 2);
     const cy = Math.floor(mapState.height / 2);
-    const half = Math.max(1, Math.floor(Math.min(mapState.width, mapState.height) * 0.05)); // ~5% size
-    for (let y = Math.max(1, cy - half); y <= Math.min(mapState.height - 2, cy + half); y++) {
-        for (let x = Math.max(1, cx - half); x <= Math.min(mapState.width - 2, cx + half); x++) {
-            map[y][x] = 0;
+    for (let half = 1; floors < target; half++) {
+        for (let y = Math.max(1, cy - half); y <= Math.min(mapState.height - 2, cy + half); y++) {
+            for (let x = Math.max(1, cx - half); x <= Math.min(mapState.width - 2, cx + half); x++) {
+                if (map[y][x] === 0) continue;
+                map[y][x] = 0;
+                floors++;
+            }
         }
     }
+    // E.g. a short snake can end well before the newly carved room.
+    ensureConnectivity();
 }
 
 function randomFloorPosition(excludePositions = []) {
@@ -13846,30 +13909,40 @@ function randomFloorPosition(excludePositions = []) {
     return { x: cx, y: cy };
 }
 
-// Pick K floor positions with a minimum Euclidean spacing
-function pickSpreadFloorPositions(count, minDist, exclude = []) {
+function floorPositions() {
+    const floors = [];
+    for (let y = 0; y < mapState.height; y++) {
+        for (let x = 0; x < mapState.width; x++) {
+            if (isFloor(x, y)) floors.push({ x, y });
+        }
+    }
+    return floors;
+}
+
+// Sample without replacement. Spacing is a preference; occupied cells are never available.
+function pickSpreadFloorPositions(count, minDist, exclude = [], floors) {
+    if (count <= 0) return [];
+    const occupied = new Set(exclude.map(p => p.y * mapState.width + p.x));
+    const available = (floors || floorPositions()).filter(p => !occupied.has(p.y * mapState.width + p.x));
     const result = [];
-    const maxTries = Math.max(200, count * 200);
-    const minDist2 = (minDist || 0) * (minDist || 0);
-    function ok(pos) {
-        for (const p of exclude) {
-            const dx = p.x - pos.x, dy = p.y - pos.y; if (dx*dx + dy*dy < minDist2) return false;
-        }
-        for (const p of result) {
-            const dx = p.x - pos.x, dy = p.y - pos.y; if (dx*dx + dy*dy < minDist2) return false;
-        }
-        return true;
+    const reserve = [];
+    const minDist2 = minDist * minDist;
+    while (result.length < count && available.length) {
+        const index = Math.floor(Math.random() * available.length);
+        const pos = available[index];
+        available[index] = available[available.length - 1];
+        available.pop();
+        const near = p => (p.x - pos.x) ** 2 + (p.y - pos.y) ** 2 < minDist2;
+        if (exclude.some(near) || result.some(near)) reserve.push(pos);
+        else result.push(pos);
     }
-    let tries = 0;
-    while (result.length < count && tries++ < maxTries) {
-        const pos = randomFloorPosition(exclude.concat(result));
-        if (ok(pos)) result.push(pos);
-    }
-    // Fallback: fill remaining without spacing if necessary
-    while (result.length < count) {
-        result.push(randomFloorPosition(exclude.concat(result)));
-    }
-    return result;
+    return result.concat(reserve.slice(0, count - result.length));
+}
+
+function resetGenerationGrid(width, height) {
+    mapState.setSize(width, height);
+    map = mapState.setMap(Array.from({ length: height }, () => Array(width).fill(1)));
+    tileMeta = mapState.resetTileMeta();
 }
 
 function generateMap() {
@@ -13893,16 +13966,9 @@ function generateMap() {
         mapRenderer.markMapDirty();
         return;
     }
-    map = mapState.setMap([]);
-    tileMeta = mapState.setTileMetaGrid([]);
-    for (let y = 0; y < mapState.height; y++) {
-        map[y] = [];
-        tileMeta[y] = Array(mapState.width).fill(null);
-        for (let x = 0; x < mapState.width; x++) {
-            map[y][x] = 1; // Start with all walls
-        }
-    }
-    
+    resetGenerationGrid(mapState.width, mapState.height);
+    let generationError = null;
+
     // Choose generation type based on mode
     let genType = resolveCurrentGeneratorType() || 'field';
     // mixed以外はここで実タイプ記録
@@ -13910,7 +13976,7 @@ function generateMap() {
 
     // アドオン生成タイプのフック（genType が登録IDに一致したらこちらを優先）
     if (DungeonGenRegistry && DungeonGenRegistry.has(genType)) {
-        try { runAddonGenerator(genType); } catch (e) { console.warn('addon generator failed', genType, e); generateFieldType(); }
+        generationError = runAddonGenerator(genType);
     } else switch (genType) {
         case 'field':
             generateFieldType();
@@ -13949,12 +14015,13 @@ function generateMap() {
             generateSnakeType();
             break;
         case 'mixed':
-            generateMixedType();
+            generationError = generateMixedType();
             break;
         case 'circle-rooms':
             generateCircleRoomsType();
             break;
         default:
+            lastGeneratedGenType = 'field';
             generateFieldType();
     }
     
@@ -13970,6 +14037,7 @@ function generateMap() {
     // Fallback safety: ensure there are some floor tiles to avoid infinite loops
     ensureMinimumFloors(10);
     mapRenderer.markMapDirty();
+    return generationError;
 }
 
 function resolveCurrentGeneratorType() {
@@ -13995,9 +14063,10 @@ function getFixedMapRecord(bundle, floor) {
     return fallback || bundle.maps[0];
 }
 
-function reshapeMap(width, height, ctx) {
-    const w = Math.max(3, Math.floor(width));
-    const h = Math.max(3, Math.floor(height));
+function reshapeMap(w, h, ctx) {
+    if (w < MOD_MAKER_MIN_FIXED_SIZE || h < MOD_MAKER_MIN_FIXED_SIZE) {
+        throw new RangeError('Fixed maps need a 3×3 interior plus border walls');
+    }
     if (mapState.width !== w || mapState.height !== h) {
         mapState.setSize(w, h);
     }
@@ -14065,16 +14134,6 @@ function makeFixedMapApi(generatorId, ctx) {
             return applyFixedMapLayout(bundle, ctx?.floor ?? dungeonLevel, ctx);
         }
     };
-}
-
-function prepareFixedMapDimensionsIfNeeded() {
-    const genType = resolveCurrentGeneratorType();
-    if (!genType) return;
-    const bundle = FixedMapRegistry.get(genType);
-    if (!bundle) return;
-    const record = getFixedMapRecord(bundle, dungeonLevel);
-    if (!record) return;
-    mapState.setSize(record.width, record.height);
 }
 
 function generateFieldType() {
@@ -15199,8 +15258,7 @@ function generateMixedType() {
     
     // アドオンタイプなら専用アルゴリズムを実行
     if (DungeonGenRegistry && DungeonGenRegistry.has(selectedType)) {
-        try { runAddonGenerator(selectedType); } catch (e) { console.warn('addon generator(mixed) failed', selectedType, e); generateFieldType(); }
-        return;
+        return runAddonGenerator(selectedType);
     }
 
     switch (selectedType) {
@@ -15245,6 +15303,7 @@ function generateMixedType() {
             break;
         default:
             // フォールバック（未知タイプ）
+            lastGeneratedGenType = 'field';
             generateFieldType();
     }
 }
@@ -15316,6 +15375,106 @@ function generateCircleRoomsType() {
     }
     
     ensureConnectivity();
+}
+
+// Static route, without enemies, wall breaking or temporary immunity. Intermediate
+// ice/belt tiles may hold stairs (checked on entry), but only stops allow turning.
+function canStepOnGeneratedMap(x, y, dx, dy) {
+    return isFloor(x + dx, y + dy) && floorAllowsDirection(x, y, dx, dy) &&
+        floorAllowsDirection(x + dx, y + dy, dx, dy);
+}
+
+function reachableFloorPositions(start) {
+    const directions = Object.values(FLOOR_DIRECTION_VECTORS);
+    const cellCount = mapState.width * mapState.height;
+    const reached = new Uint8Array(cellCount);
+    const queued = new Uint8Array(cellCount);
+    const slides = new Uint8Array(cellCount);
+    const stops = [start];
+    const positions = [start];
+    const origin = start.y * mapState.width + start.x;
+    reached[origin] = 1;
+    queued[origin] = 1;
+
+    for (let i = 0; i < stops.length; i++) {
+        step: for (const [dir, input] of directions.entries()) {
+            let { x, y } = stops[i];
+            let { dx, dy } = input;
+            let belts = 0;
+            while (canStepOnGeneratedMap(x, y, dx, dy)) {
+                x += dx;
+                y += dy;
+                // applyPostMoveEffects stops before a further stair check at the chain limit.
+                if (belts === CONVEYOR_CHAIN_LIMIT) break;
+                const tile = y * mapState.width + x;
+                if (!reached[tile]) {
+                    reached[tile] = 1;
+                    positions.push({ x, y });
+                }
+                const type = normalizeFloorType(getTileMeta(x, y)?.floorType);
+                if (type === FLOOR_TYPE_ICE) {
+                    // attemptPlayerStep resumes the original input direction after a belt.
+                    if (slides[tile] & (1 << dir)) continue step;
+                    slides[tile] |= 1 << dir;
+                    ({ dx, dy } = input);
+                    belts = 0;
+                } else if (type === FLOOR_TYPE_CONVEYOR) {
+                    const vector = getDirectionVector(getTileFloorDirection(x, y));
+                    if (!vector) break;
+                    ({ dx, dy } = vector);
+                    belts++;
+                } else {
+                    break;
+                }
+            }
+            const stop = y * mapState.width + x;
+            if (!queued[stop]) {
+                queued[stop] = 1;
+                stops.push({ x, y });
+            }
+        }
+    }
+    return positions;
+}
+
+function placePlayerAndStairs(genType) {
+    const floors = floorPositions(); // row-major, independent of the previous level's player
+    const center = { x: Math.floor(mapState.width / 2), y: Math.floor(mapState.height / 2) };
+    const preferCenter = dungeonLevel === 1 && genType !== 'rooms' && genType !== 'circle-rooms';
+    let start;
+    if (genType === 'snake') start = floors[0];
+    else if (preferCenter && isFloor(center.x, center.y)) start = center;
+    else start = floors[Math.floor(Math.random() * floors.length)];
+
+    const directions = Object.values(FLOOR_DIRECTION_VECTORS);
+    const canStart = p => directions.some(({ dx, dy }) => canStepOnGeneratedMap(p.x, p.y, dx, dy));
+    if (!canStart(start)) {
+        const alternative = floors.find(canStart);
+        if (alternative) {
+            start = alternative;
+        } else {
+            // A valid grid can still have zero legal moves. Repair just one interior edge.
+            const { dx, dy } = directions.find(d => inBounds(start.x + d.dx, start.y + d.dy));
+            map[start.y + dy][start.x + dx] = 0;
+            clearFloorTypeAt(start.x, start.y);
+            clearFloorTypeAt(start.x + dx, start.y + dy);
+        }
+    }
+    player.x = start.x;
+    player.y = start.y;
+    const reachable = reachableFloorPositions(start);
+    const destinations = reachable.slice(1);
+    if (genType === 'snake') {
+        stairs = destinations.reduce((a, b) => b.y > a.y || (b.y === a.y && b.x > a.x) ? b : a);
+    } else {
+        // Bombs resolve before the stairs and can deal 100% HP damage.
+        const noBomb = destinations.filter(p => getTileMeta(p.x, p.y)?.floorType !== FLOOR_TYPE_BOMB);
+        const candidates = noBomb.length ? noBomb : destinations;
+        const distant = candidates.filter(p => Math.abs(p.x - start.x) + Math.abs(p.y - start.y) >= 3);
+        const choices = distant.length ? distant : candidates;
+        stairs = choices[Math.floor(Math.random() * choices.length)];
+    }
+    return reachable;
 }
 
 function generateEntities() {
@@ -15421,56 +15580,19 @@ function generateEntities() {
         return;
     }
 
-    // Get current dungeon type (prefer last generated actual type in mixed)
-    let genType = resolveCurrentGeneratorType() || 'field';
-    // Override with actual type used by generateMap if available
-    if (lastGeneratedGenType) genType = lastGeneratedGenType;
-
-    // プレイヤーの初期位置
-    if (genType === 'snake') {
-        // Snake type: place player at top-left corner on floor
-        for (let y = 1; y < mapState.height - 1; y++) {
-            for (let x = 1; x < mapState.width - 1; x++) {
-                if (map[y][x] === 0) { // Find first floor tile from top-left
-                    player.x = x;
-                    player.y = y;
-                    break;
-                }
-            }
-            if (map[player.y][player.x] === 0) break; // Found a floor tile
-        }
-    } else if (genType === 'rooms' || genType === 'circle-rooms') {
-        // Room types: ensure player spawns in accessible floor area
-        // Use randomFloorPosition to guarantee accessible placement
-        const pos = randomFloorPosition();
-        player.x = pos.x;
-        player.y = pos.y;
-    } else {
-        // Other types: normal placement
-        if (dungeonLevel === 1) {
-            // For first level, try center but ensure it's accessible
-            const centerX = Math.floor(mapState.width / 2);
-            const centerY = Math.floor(mapState.height / 2);
-            if (map[centerY] && map[centerY][centerX] === 0) {
-                player.x = centerX;
-                player.y = centerY;
-            } else {
-                // Center is not accessible, find nearest floor tile
-                const pos = randomFloorPosition();
-                player.x = pos.x;
-                player.y = pos.y;
-            }
-        } else {
-            const pos = randomFloorPosition();
-            player.x = pos.x;
-            player.y = pos.y;
-        }
+    if (isBossFloor(dungeonLevel)) {
+        generateBossRoom();
+        return;
     }
+    bossAlive = false;
+    const genType = lastGeneratedGenType || resolveCurrentGeneratorType() || 'field';
+    const floors = placePlayerAndStairs(genType);
+    const reserved = [player, stairs];
 
     // 敵を配置（サイズベース生成：幅+高さ8で割った数） Poisson分散で最小距離を確保
     const enemyCount = Math.max(1, Math.floor((mapState.width + mapState.height) / 8));
     const enemyMinDist = Math.max(3, Math.floor(Math.min(mapState.width, mapState.height) * 0.08));
-    const enemyPositions = pickSpreadFloorPositions(enemyCount, enemyMinDist, [{ x: player.x, y: player.y }]);
+    const enemyPositions = pickSpreadFloorPositions(enemyCount, enemyMinDist, reserved, floors);
     for (const pos of enemyPositions) {
         const baseRec = recommendedLevelForSelection(engine.selectedWorld, engine.selectedDungeonBase, dungeonLevel);
         const lvl = Math.max(1, baseRec + (Math.floor(Math.random() * 9) - 4));
@@ -15504,7 +15626,8 @@ function generateEntities() {
     const chestPositions = pickSpreadFloorPositions(
         chestCount,
         chestMinDist,
-        [{ x: player.x, y: player.y }, ...enemies]
+        [...reserved, ...enemies],
+        floors
     );
     for (const cpos of chestPositions) {
         const rarity = Math.random() < RARE_CHEST_CHANCE ? 'rare' : 'normal';
@@ -15515,52 +15638,12 @@ function generateEntities() {
         if (!enemy.type) enemy.type = ENEMY_TYPE_DEFS.normal.id;
     });
 
-    generateDomainCrystalsForFloor(rec);
-
-    // 階段を配置
-    if (genType === 'snake') {
-        // Snake type: place stairs at bottom-right corner on floor
-        let stairsPlaced = false;
-        for (let y = mapState.height - 2; y >= 1; y--) {
-            for (let x = mapState.width - 2; x >= 1; x--) {
-                if (map[y][x] === 0) { // Find first floor tile from bottom-right
-                    stairs = { x: x, y: y };
-                    stairsPlaced = true;
-                    break;
-                }
-            }
-            if (stairsPlaced) break;
-        }
-        // Fallback to random position if no floor found at bottom-right
-        if (!stairsPlaced) {
-            const stairPos = randomFloorPosition([{ x: player.x, y: player.y }, ...enemies, ...items, ...chests]);
-            stairs = { x: stairPos.x, y: stairPos.y };
-        }
-    } else {
-        // Other types: place stairs with safety distance from player/enemies
-        const minStairsDist = 3;
-        const maxTry = 500;
-        let found = null;
-        for (let t = 0; t < maxTry; t++) {
-            const p = randomFloorPosition([{ x: player.x, y: player.y }, ...chests]);
-            let ok = true;
-            const dxp = Math.abs(p.x - player.x), dyp = Math.abs(p.y - player.y);
-            if (dxp + dyp < minStairsDist) ok = false;
-            if (ok) {
-                for (const e of enemies) { if (Math.abs(e.x - p.x) + Math.abs(e.y - p.y) < minStairsDist) { ok = false; break; } }
-            }
-            if (ok) { found = p; break; }
-        }
-        if (!found) found = randomFloorPosition([{ x: player.x, y: player.y }, ...enemies, ...items, ...chests]);
-        stairs = { x: found.x, y: found.y };
-    }
-
-    spawnHatenaBlocks(rec);
+    generateDomainCrystalsForFloor(rec, floors);
+    spawnHatenaBlocks(rec, { floors });
 }
 
 function generateLevel() {
     updateMapSize(); // Update map size based on current floor
-    prepareFixedMapDimensionsIfNeeded();
     // Reseed RNG for deterministic generation in BlockDim
     if (currentMode === 'blockdim') {
         reseedBlockDimForFloor();
@@ -15585,21 +15668,16 @@ function generateLevel() {
     }
     generateEntities();
     updateCamera();
-    bossAlive = isSandboxActive() ? enemies.some(e => e.boss) : false;
     refreshSatietyActivation({ notify: true });
-
-    // Boss room generation based on mode/spec
-    const maxFloor = getMaxFloor();
-    if (isBossFloor(dungeonLevel)) {
-        generateBossRoom();
-    }
-    
     markUiDirty(); // Update UI after level generation
 }
 
 function generateBossRoom() {
-    const roomW = 10; // Fixed 10×10 size
-    const roomH = 10;
+    const roomW = Math.min(10, mapState.width - 2);
+    const roomH = Math.min(10, mapState.height - 2);
+    // Keep opposite corners clear of the boss and its four chests, even on a 5×5 map.
+    const insetX = roomW >= 5 ? 1 : 0;
+    const insetY = roomH >= 5 ? 1 : 0;
     const startX = Math.floor((mapState.width - roomW) / 2);
     const startY = Math.floor((mapState.height - roomH) / 2);
 
@@ -15612,7 +15690,7 @@ function generateBossRoom() {
         }
     }
     
-    // Create 10×10 room
+    // Create the room inside the border walls
     for (let y = startY; y < startY + roomH; y++) {
         for (let x = startX; x < startX + roomW; x++) {
             map[y][x] = 0;
@@ -15620,8 +15698,8 @@ function generateBossRoom() {
     }
     
     // プレイヤー位置（部屋の左下）
-    player.x = startX + 1;
-    player.y = startY + roomH - 2;
+    player.x = startX + insetX;
+    player.y = startY + roomH - 1 - insetY;
     updateCamera();
     
     // ボス位置（部屋の中央）
@@ -15646,7 +15724,7 @@ function generateBossRoom() {
     bossAlive = true;
     
     // 階段位置（部屋の右上）
-    stairs = { x: startX + roomW - 2, y: startY + 1 };
+    stairs = { x: startX + roomW - 1 - insetX, y: startY + insetY };
     
     // 宝箱配置（ボスの上下左右、プレイヤーレベルがボス+5以上なら生成しない）
     chests = [];
@@ -15725,83 +15803,100 @@ function showDungeonDetail(dungeonBase) {
 }
 
 class CombatSystem {
-    static calculateDamageRange(attacker, defender) {
+    // 敵情報と実戦で同じ能力値・オーブ・領域補正を使う。予測では乱数を消費しない。
+    static playerAttack(enemy) {
+        const level = getEffectiveEnemyLevel(enemy);
+        const passive = getPassiveOrbModifiers();
+        return {
+            attacker: { level: getEffectivePlayerLevel(), attack: getEffectivePlayerAttack() },
+            defender: { level, defense: getEffectiveEnemyDefense(enemy) || Math.floor((5 + Math.floor(dungeonLevel / 2)) / 2) },
+            attackerType: 'player', defenderType: 'enemy',
+            attackerPos: player, defenderPos: enemy,
+            forceHit: isSureHitActiveForEnemy(level),
+            accuracyMul: passive.accuracyMul,
+            damageDealtMul: passive.damageDealtMul,
+            critDamageMul: passive.critDamageMul,
+            difficultyType: 'deal'
+        };
+    }
+
+    static enemyAttack(enemy) {
+        const passive = getPassiveOrbModifiers();
+        return {
+            attacker: { level: getEffectiveEnemyLevel(enemy), attack: getEffectiveEnemyAttack(enemy) },
+            defender: { level: getEffectivePlayerLevel(), defense: getEffectivePlayerDefense() },
+            attackerType: 'enemy', defenderType: 'player',
+            attackerPos: enemy, defenderPos: player,
+            evasionMul: passive.evasionMul,
+            preDomainMultiplier: passive.damageTakenMul > 0 ? passive.damageTakenMul : 1,
+            difficultyType: 'take'
+        };
+    }
+
+    static calculateHitRate(attackerLevel, defenderLevel, { forceHit, accuracyMul, evasionMul } = {}) {
+        if (forceHit) return 100;
+        const atkLevel = Number.isFinite(attackerLevel) ? attackerLevel : 1;
+        const defLevel = Number.isFinite(defenderLevel) ? defenderLevel : 1;
+        const diff = atkLevel - defLevel;
+        // 従来の実戦判定どおり、-3・-4 の基本命中率も 100%。
+        let chance = 1;
+        if (diff <= -7) chance = 0;
+        else if (diff <= -5) chance = 0.5;
+        else if (Math.abs(diff) <= 2) chance = 0.8;
+        const accuracy = Number.isFinite(accuracyMul) && accuracyMul > 0 ? accuracyMul : 1;
+        const evasion = Number.isFinite(evasionMul) && evasionMul > 0 ? evasionMul : 1;
+        return Math.min(1, chance * accuracy / evasion) * 100;
+    }
+
+    static calculateDamage(context, rand, crit) {
+        const { attacker, defender, damageDealtMul = 1, critDamageMul = 1, preDomainMultiplier = 1 } = context;
         const base = Math.max(1, attacker.attack - Math.floor(defender.defense / 2));
         const levelDiff = attacker.level - defender.level;
         let mult = damageMultiplierByLevelDiff(levelDiff);
-        // Guard against NaN due to overflow in alternative implementations
-        if (!Number.isFinite(mult)) mult = (levelDiff > 0 ? Infinity : 0);
-
-        // Calculate min and max damage (70% to 120% variation)
-        const minRand = 0.7;
-        const maxRand = 1.2;
-
-        // Normal damage range
-        const minDamage = Math.ceil(base * mult * minRand);
-        const maxDamage = Math.ceil(base * mult * maxRand);
-
-        // Critical damage range (1.5x multiplier)
-        const minCrit = Math.ceil(base * mult * minRand * 1.5);
-        const maxCrit = Math.ceil(base * mult * maxRand * 1.5);
-
-        return { minDamage, maxDamage, minCrit, maxCrit };
-    }
-
-    static calculateHitRate(attackerLevel, defenderLevel) {
-        const diff = attackerLevel - defenderLevel;
-        const abs = Math.abs(diff);
-
-        if (abs <= 2) return 80;
-        if (abs >= 7 && diff < 0) return 0;
-        if (abs >= 3 && diff > 0) return 100;
-        if (abs >= 5 && diff < 0) return 50;
-        return 80;
-    }
-
-    static resolveAttack(attacker, defender, context = {}) {
-        const attackerLevel = Number.isFinite(attacker?.level) ? attacker.level : 1;
-        const defenderLevel = Number.isFinite(defender?.level) ? defender.level : 1;
-        const accuracyMul = Number.isFinite(context.accuracyMul) ? context.accuracyMul : 1;
-        const evasionMul = Number.isFinite(context.evasionMul) ? context.evasionMul : 1;
-        const forceHit = !!context.forceHit;
-        if (!forceHit && !hitCheck(attackerLevel || 1, defenderLevel || 1, { accuracyMul, evasionMul })) {
-            return { hit: false, damage: 0, crit: false, domainResult: null };
-        }
-
-        const base = Math.max(1, attacker.attack - Math.floor(defender.defense / 2));
-        const levelDiff = attackerLevel - defenderLevel;
-        let mult = damageMultiplierByLevelDiff(levelDiff);
-        if (!Number.isFinite(mult)) mult = (levelDiff > 0 ? Infinity : 0);
-        const critFlag = isCritical(attackerLevel, defenderLevel);
-        const rand = 0.7 + Math.random() * 0.5;
-        const damageMul = Number.isFinite(context.damageDealtMul) && context.damageDealtMul > 0 ? context.damageDealtMul : 1;
-        const critBonus = Number.isFinite(context.critDamageMul) && context.critDamageMul > 0 ? context.critDamageMul : 1;
-        const critMul = critFlag ? 1.5 * critBonus : 1;
-        let dmg = Math.ceil(base * mult * damageMul * rand * critMul);
-        if (dmg < 1 && dmg < 0.5) dmg = 0;
-
-        const difficultyType = context.difficultyType === 'take' ? 'take' : 'deal';
-        const difficultyAdjusted = Math.ceil(applyDifficultyDamageMultipliers(difficultyType, dmg));
-        const preDomainMultiplier = Number.isFinite(context.preDomainMultiplier) ? context.preDomainMultiplier : 1;
-        const preDomainAmount = difficultyAdjusted * preDomainMultiplier;
-        const domainResult = resolveDomainInteraction({
-            amount: preDomainAmount,
+        if (!Number.isFinite(mult)) mult = levelDiff > 0 ? Infinity : 0;
+        const critMul = crit ? 1.5 * critDamageMul : 1;
+        const damage = Math.ceil(base * mult * damageDealtMul * rand * critMul);
+        const adjusted = Math.ceil(applyDifficultyDamageMultipliers(context.difficultyType, damage));
+        return resolveDomainInteraction({
+            amount: adjusted * preDomainMultiplier,
             baseEffect: 'damage',
             attackerType: context.attackerType,
             defenderType: context.defenderType,
             attackerPos: context.attackerPos,
             defenderPos: context.defenderPos
         });
-
-        return {
-            hit: true,
-            crit: critFlag,
-            damage: dmg,
-            difficultyAdjusted,
-            preDomainAmount,
-            domainResult
-        };
     }
+
+    static resolveAttack(context) {
+        const { attacker, defender } = context;
+        if (!hitCheck(attacker.level, defender.level, context)) {
+            return { hit: false, crit: false, domainResult: null };
+        }
+        const crit = isCritical(attacker.level, defender.level);
+        const rand = 0.7 + Math.random() * 0.5;
+        return { hit: true, crit, domainResult: this.calculateDamage(context, rand, crit) };
+    }
+}
+
+function formatAttackDamageRange(context) {
+    const first = CombatSystem.calculateDamage(context, 0.7, false);
+    if (first.defenderMods.invincible && !first.reversed) {
+        const label = translateOrFallback('enemy.modal.damage.invincibleLabel', '領域無敵');
+        return translateOrFallback('enemy.modal.damage.invincible', () => `0 (${label})`, { label });
+    }
+    const params = {
+        min: first.amount,
+        max: CombatSystem.calculateDamage(context, 1.2, false).amount,
+        critMin: CombatSystem.calculateDamage(context, 0.7, true).amount,
+        critMax: CombatSystem.calculateDamage(context, 1.2, true).amount,
+        critLabel: translateOrFallback('enemy.modal.damage.critLabel', 'クリ')
+    };
+    const text = `${params.min}-${params.max} (${params.critLabel}: ${params.critMin}-${params.critMax})`;
+    if (first.reversed) {
+        params.reverseLabel = translateOrFallback('enemy.modal.damage.reverseLabel', '回復');
+        return translateOrFallback('enemy.modal.damage.reverseRange', () => `${params.reverseLabel} ${text}`, params);
+    }
+    return translateOrFallback('enemy.modal.damage.range', text, params);
 }
 
 function showEnemyInfo(enemy) {
@@ -15823,12 +15918,11 @@ function showEnemyInfo(enemy) {
             { level: enemy.level ?? '' }
         );
     }
-    const enemyEffectiveAttack = getEffectiveEnemyAttack(enemy);
-    const enemyEffectiveDefense = getEffectiveEnemyDefense(enemy);
-    const enemyEffectiveLevel = getEffectiveEnemyLevel(enemy);
+    const playerAttack = CombatSystem.playerAttack(enemy);
+    const enemyAttack = CombatSystem.enemyAttack(enemy);
     enemyModalHp.textContent = `${enemy.hp}/${enemy.maxHp}`;
-    enemyModalAttack.textContent = enemyEffectiveAttack;
-    enemyModalDefense.textContent = enemyEffectiveDefense;
+    enemyModalAttack.textContent = enemyAttack.attacker.attack;
+    enemyModalDefense.textContent = playerAttack.defender.defense;
     const typeDef = getEnemyTypeDefinition(enemy.type);
     if (enemyModalType) {
         const typeLabel = resolveLocalizedText(typeDef.labelKey, () => typeDef.label || typeDef.id || '');
@@ -15851,148 +15945,18 @@ function showEnemyInfo(enemy) {
         }
     }
 
-    // ダメージシミュレーション
-    const playerEffectiveLevel = getEffectivePlayerLevel();
-    const playerEffectiveAttack = getEffectivePlayerAttack();
-    const playerEffectiveDefense = getEffectivePlayerDefense();
+    damageDealRange.textContent = formatAttackDamageRange(playerAttack);
+    damageTakeRange.textContent = formatAttackDamageRange(enemyAttack);
 
-    // プレイヤーから敵へのダメージ
-    const playerToEnemy = CombatSystem.calculateDamageRange(
-        { level: playerEffectiveLevel, attack: playerEffectiveAttack },
-        { level: enemyEffectiveLevel, defense: enemyEffectiveDefense }
-    );
+    const showHitRate = (element, key, attack) => {
+        if (!element) return;
+        const rate = CombatSystem.calculateHitRate(attack.attacker.level, attack.defender.level, attack);
+        const value = formatNumberLocalized(rate, { maximumFractionDigits: 2 });
+        element.textContent = translateOrFallback(key, () => `${value}%`, { value });
+    };
+    showHitRate(hitRate, 'enemy.modal.hitRate', playerAttack);
+    showHitRate(enemyHitRate, 'enemy.modal.enemyHitRate', enemyAttack);
 
-    // 敵からプレイヤーへのダメージ
-    const enemyToPlayer = CombatSystem.calculateDamageRange(
-        { level: enemyEffectiveLevel, attack: enemyEffectiveAttack },
-        { level: playerEffectiveLevel, defense: playerEffectiveDefense }
-    );
-
-    // 難易度補正を適用
-    const playerDomain = getPlayerDomainAggregate();
-    const enemyDomain = getEnemyDomainAggregate(enemy);
-
-    const baseDealMin = Math.ceil(applyDifficultyDamageMultipliers('deal', playerToEnemy.minDamage));
-    const baseDealMax = Math.ceil(applyDifficultyDamageMultipliers('deal', playerToEnemy.maxDamage));
-    const baseDealCritMin = Math.ceil(applyDifficultyDamageMultipliers('deal', playerToEnemy.minCrit));
-    const baseDealCritMax = Math.ceil(applyDifficultyDamageMultipliers('deal', playerToEnemy.maxCrit));
-
-    const baseTakeMin = Math.ceil(applyDifficultyDamageMultipliers('take', enemyToPlayer.minDamage));
-    const baseTakeMax = Math.ceil(applyDifficultyDamageMultipliers('take', enemyToPlayer.maxDamage));
-    const baseTakeCritMin = Math.ceil(applyDifficultyDamageMultipliers('take', enemyToPlayer.minCrit));
-    const baseTakeCritMax = Math.ceil(applyDifficultyDamageMultipliers('take', enemyToPlayer.maxCrit));
-
-    const dealMultiplier = Math.max(0,
-        (Number.isFinite(playerDomain.damageDealtMul) ? playerDomain.damageDealtMul : 1) *
-        (Number.isFinite(enemyDomain.damageTakenMul) ? enemyDomain.damageTakenMul : 1)
-    );
-    const takeMultiplier = Math.max(0,
-        (Number.isFinite(enemyDomain.damageDealtMul) ? enemyDomain.damageDealtMul : 1) *
-        (Number.isFinite(playerDomain.damageTakenMul) ? playerDomain.damageTakenMul : 1)
-    );
-
-    const critLabelText = translateOrFallback('enemy.modal.damage.critLabel', 'クリ');
-    const invincibleLabel = translateOrFallback('enemy.modal.damage.invincibleLabel', '領域無敵');
-    const reverseLabel = translateOrFallback('enemy.modal.damage.reverseLabel', '回復');
-
-    let dealText;
-    if (enemyDomain.invincible && !enemyDomain.reverseDamage) {
-        dealText = translateOrFallback(
-            'enemy.modal.damage.invincible',
-            () => `0 (${invincibleLabel})`,
-            { label: invincibleLabel }
-        );
-    } else if (enemyDomain.reverseDamage) {
-        dealText = translateOrFallback(
-            'enemy.modal.damage.reverseRange',
-            () => `${reverseLabel} ${baseDealMin}-${baseDealMax} (${critLabelText}: ${baseDealCritMin}-${baseDealCritMax})`,
-            {
-                reverseLabel,
-                min: baseDealMin,
-                max: baseDealMax,
-                critLabel: critLabelText,
-                critMin: baseDealCritMin,
-                critMax: baseDealCritMax
-            }
-        );
-    } else {
-        const dealMin = Math.ceil(baseDealMin * dealMultiplier);
-        const dealMax = Math.ceil(baseDealMax * dealMultiplier);
-        const dealCritMin = Math.ceil(baseDealCritMin * dealMultiplier);
-        const dealCritMax = Math.ceil(baseDealCritMax * dealMultiplier);
-        dealText = translateOrFallback(
-            'enemy.modal.damage.range',
-            () => `${dealMin}-${dealMax} (${critLabelText}: ${dealCritMin}-${dealCritMax})`,
-            {
-                min: dealMin,
-                max: dealMax,
-                critLabel: critLabelText,
-                critMin: dealCritMin,
-                critMax: dealCritMax
-            }
-        );
-    }
-
-    let takeText;
-    if (playerDomain.invincible && !playerDomain.reverseDamage) {
-        takeText = translateOrFallback(
-            'enemy.modal.damage.invincible',
-            () => `0 (${invincibleLabel})`,
-            { label: invincibleLabel }
-        );
-    } else if (playerDomain.reverseDamage) {
-        takeText = translateOrFallback(
-            'enemy.modal.damage.reverseRange',
-            () => `${reverseLabel} ${baseTakeMin}-${baseTakeMax} (${critLabelText}: ${baseTakeCritMin}-${baseTakeCritMax})`,
-            {
-                reverseLabel,
-                min: baseTakeMin,
-                max: baseTakeMax,
-                critLabel: critLabelText,
-                critMin: baseTakeCritMin,
-                critMax: baseTakeCritMax
-            }
-        );
-    } else {
-        const takeMin = Math.ceil(baseTakeMin * takeMultiplier);
-        const takeMax = Math.ceil(baseTakeMax * takeMultiplier);
-        const takeCritMin = Math.ceil(baseTakeCritMin * takeMultiplier);
-        const takeCritMax = Math.ceil(baseTakeCritMax * takeMultiplier);
-        takeText = translateOrFallback(
-            'enemy.modal.damage.range',
-            () => `${takeMin}-${takeMax} (${critLabelText}: ${takeCritMin}-${takeCritMax})`,
-            {
-                min: takeMin,
-                max: takeMax,
-                critLabel: critLabelText,
-                critMin: takeCritMin,
-                critMax: takeCritMax
-            }
-        );
-    }
-
-    damageDealRange.textContent = dealText;
-    damageTakeRange.textContent = takeText;
-
-    // 命中率表示
-    const playerHitRate = CombatSystem.calculateHitRate(playerEffectiveLevel, enemyEffectiveLevel);
-    const enemyHitRateValue = CombatSystem.calculateHitRate(enemyEffectiveLevel, playerEffectiveLevel);
-    
-    if (hitRate) {
-        hitRate.textContent = translateOrFallback(
-            'enemy.modal.hitRate',
-            () => `${playerHitRate}%`,
-            { value: playerHitRate }
-        );
-    }
-    if (enemyHitRate) {
-        enemyHitRate.textContent = translateOrFallback(
-            'enemy.modal.enemyHitRate',
-            () => `${enemyHitRateValue}%`,
-            { value: enemyHitRateValue }
-        );
-    }
-    
     // モーダル表示
     openModal(enemyInfoModal);
 }
@@ -16032,9 +15996,7 @@ function isFloorHazardSuppressed() {
 }
 
 function areFloorEffectsActive() {
-    if (isSandboxHazardImmune()) return false;
-    if (isGimmickNullificationActive()) return false;
-    return !isFloorHazardSuppressed();
+    return !isGimmickNullificationActive() && !isFloorHazardSuppressed();
 }
 
 function getDirectionVector(dir) {
@@ -16042,28 +16004,28 @@ function getDirectionVector(dir) {
     return FLOOR_DIRECTION_VECTORS[dir] || null;
 }
 
+// Direction restrictions apply to both entry and exit.
+function floorAllowsDirection(x, y, dx, dy) {
+    if (!getTileMeta(x, y)?.floorType) return true;
+    switch (getTileFloorType(x, y)) {
+        case FLOOR_TYPE_ONE_WAY: {
+            const dir = getDirectionVector(getTileFloorDirection(x, y));
+            return !dir || (dir.dx === dx && dir.dy === dy);
+        }
+        case FLOOR_TYPE_VERTICAL_ONLY:
+            return dx === 0;
+        case FLOOR_TYPE_HORIZONTAL_ONLY:
+            return dy === 0;
+        default:
+            return true;
+    }
+}
+
 function canActorLeaveTile(actorType, fromX, fromY, dx, dy, options = {}) {
     if (!dx && !dy) return true;
     if (options.ignoreRestrictions) return true;
     if (actorType === 'player' && isSandboxNoClipEnabled()) return true;
-    if (!areFloorEffectsActive()) return true;
-    const type = getTileFloorType(fromX, fromY);
-    switch (type) {
-        case FLOOR_TYPE_ONE_WAY: {
-            const dir = getDirectionVector(getTileFloorDirection(fromX, fromY));
-            if (dir && (dir.dx !== dx || dir.dy !== dy)) return false;
-            break;
-        }
-        case FLOOR_TYPE_VERTICAL_ONLY:
-            if (dx !== 0) return false;
-            break;
-        case FLOOR_TYPE_HORIZONTAL_ONLY:
-            if (dy !== 0) return false;
-            break;
-        default:
-            break;
-    }
-    return true;
+    return !areFloorEffectsActive() || floorAllowsDirection(fromX, fromY, dx, dy);
 }
 
 function canActorEnterTile(actorType, toX, toY, dx, dy, options = {}) {
@@ -16075,24 +16037,7 @@ function canActorEnterTile(actorType, toX, toY, dx, dy, options = {}) {
         if (isSandboxDoorClosedAt(runtime, toX, toY)) return false;
         if (actorType !== 'player' && isSandboxCrateAt(runtime, toX, toY)) return false;
     }
-    if (!areFloorEffectsActive()) return true;
-    const type = getTileFloorType(toX, toY);
-    switch (type) {
-        case FLOOR_TYPE_ONE_WAY: {
-            const dir = getDirectionVector(getTileFloorDirection(toX, toY));
-            if (dir && (dir.dx !== dx || dir.dy !== dy)) return false;
-            break;
-        }
-        case FLOOR_TYPE_VERTICAL_ONLY:
-            if (dx !== 0) return false;
-            break;
-        case FLOOR_TYPE_HORIZONTAL_ONLY:
-            if (dy !== 0) return false;
-            break;
-        default:
-            break;
-    }
-    return true;
+    return !areFloorEffectsActive() || floorAllowsDirection(toX, toY, dx, dy);
 }
 
 function canActorTraverse(actorType, fromX, fromY, toX, toY, options = {}) {
@@ -17105,6 +17050,8 @@ function updateUI() {
         autoItemEnabled,
         autoItemCount: potion30Count,
         satietySystemActive,
+        spUnlocked,
+        canGainSp: currentSp < spMax,
         hasNegativeStatusAilment,
         throwTargetsAvailable,
         playerDomainAllowPotionThrow: playerDomain.allowPotionThrow,
@@ -17201,7 +17148,7 @@ function useSkillCharm(effectId) {
     closeModal(itemsModal);
     closeModal(skillsModal);
     const delay = Math.max(0, Number(SKILL_EXECUTION_DELAY_MS) || 0);
-    setTimeout(() => {
+    scheduleRunTask(() => {
         activateSkillEffect(effectId, SKILL_CHARM_DURATION_TURNS, { silent: true });
         const turnsDisplay = formatNumberLocalized(SKILL_CHARM_DURATION_TURNS);
         addMessage({
@@ -17306,8 +17253,7 @@ function handleSatietyTurnTick(actionType = 'move') {
         const passiveMods = getPassiveOrbModifiers();
         const scaledDamage = Math.max(0, Math.floor(damage * (Number.isFinite(passiveMods?.damageTakenMul) && passiveMods.damageTakenMul > 0 ? passiveMods.damageTakenMul : 1)));
         if (scaledDamage > 0) {
-            player.hp = Math.max(0, player.hp - scaledDamage);
-            recordAchievementEvent('damage_taken', { amount: scaledDamage, source: 'hunger' });
+            applyPlayerDamage(scaledDamage, 'hunger');
             try {
                 const damageDisplay = formatNumberLocalized(scaledDamage);
                 addMessage({
@@ -17405,45 +17351,30 @@ function resolveLogMessage(message, fallback, params) {
 }
 
 function addMessage(message, fallback, params) {
-    const text = resolveLogMessage(message, fallback, params);
-    logBuffer.push(String(text));
-    if (logBuffer.length > MAX_LOG_LINES) {
-        logBuffer.splice(0, logBuffer.length - MAX_LOG_LINES);
-    }
-    renderLog();
+    appendLogLine(String(resolveLogMessage(message, fallback, params)));
 }
 
 function addSeparator() {
-    logBuffer.push('--------');
+    appendLogLine('--------');
+}
+
+function appendLogLine(line) {
+    logBuffer.push(line);
     if (logBuffer.length > MAX_LOG_LINES) {
-        logBuffer.splice(0, logBuffer.length - MAX_LOG_LINES);
+        logBuffer.shift();
+        messageLogDiv?.firstElementChild?.remove();
     }
-    renderLog();
-}
-
-function renderLog() {
     if (!messageLogDiv) return;
-    messageLogDiv.innerHTML = '';
-    for (const line of logBuffer) {
-        const div = document.createElement('div');
-        if (line === '--------') {
-            div.className = 'log-line log-sep';
-        } else {
-            div.className = 'log-line';
-        }
-        div.textContent = line;
-        messageLogDiv.appendChild(div);
-    }
-    messageLogDiv.scrollTop = messageLogDiv.scrollHeight;
-}
-
-function getLastMeaningfulLogLine() {
-    for (let i = logBuffer.length - 1; i >= 0; i--) {
-        const line = logBuffer[i];
-        if (!line || line === '--------') continue;
-        return line;
-    }
-    return '';
+    const div = document.createElement('div');
+    div.className = line === '--------' ? 'log-line log-sep' : 'log-line';
+    div.textContent = line;
+    messageLogDiv.appendChild(div);
+    if (logScrollScheduled) return;
+    logScrollScheduled = true;
+    requestAnimationFrame(() => {
+        logScrollScheduled = false;
+        messageLogDiv.scrollTop = messageLogDiv.scrollHeight;
+    });
 }
 
 function removeChestInstance(chest) {
@@ -17567,8 +17498,7 @@ function handleRareChestExplosion(diff) {
         return { outcome: 'healed', damage: -hazardResult.amount };
     }
     const damage = Math.max(1, hazardResult.amount);
-    player.hp = Math.max(0, player.hp - damage);
-    recordAchievementEvent('damage_taken', { amount: damage, source: 'rare_chest_explosion' });
+    applyPlayerDamage(damage, 'rare_chest_explosion');
     const damageDisplay = formatNumberLocalized(damage);
     const timingOffset = formatNumberLocalized(Math.round(diff * 100));
     addMessage(translate('messages.domain.rareChestDamage', { damage: damageDisplay, timing: timingOffset }));
@@ -17755,12 +17685,7 @@ function resumeEnemyTurnAfterRareChest() {
         playerTurn = false;
         return;
     }
-    if (gameLoopRunning) {
-        playerTurn = false;
-        setTimeout(enemyTurn, 100);
-    } else {
-        playerTurn = true;
-    }
+    scheduleEnemyTurn();
 }
 
 function openChest(chest) {
@@ -17781,7 +17706,7 @@ function openChest(chest) {
                 passiveOrb: rewardInfo?.bonusPassiveOrb?.orbId || null
             });
             markUiDirty();
-            saveAll();
+            scheduleSaveAll();
             return true;
         }
         return false;
@@ -17794,7 +17719,7 @@ function openChest(chest) {
         passiveOrb: rewardInfo?.bonusPassiveOrb?.orbId || null
     });
     markUiDirty();
-    saveAll();
+    scheduleSaveAll();
     return true;
 }
 let audioCtx;
@@ -17859,8 +17784,7 @@ function attackInDirection() {
         performAttack(enemyAtTarget);
         const alive = onPlayerActionCommitted({ type: 'attack' });
         if (!alive) return;
-        playerTurn = false;
-        setTimeout(enemyTurn, 100);
+        scheduleEnemyTurn();
     } else {
         addMessage({
             key: 'game.events.combat.noEnemyInDirection',
@@ -17870,34 +17794,14 @@ function attackInDirection() {
 }
 
 function performAttack(enemyAtTarget) {
-    const passiveMods = getPassiveOrbModifiers();
-    const playerEffectiveLevel = getEffectivePlayerLevel();
-    const playerEffectiveAttack = getEffectivePlayerAttack();
-    const enemyLevel = getEffectiveEnemyLevel(enemyAtTarget);
-    const enemyEffectiveDefense = getEffectiveEnemyDefense(enemyAtTarget);
-    const forceHit = isSureHitActiveForEnemy(enemyLevel);
-    if (!forceHit && isSkillEffectActive('sureHit') && enemyLevel - playerEffectiveLevel >= SP_HIGH_LEVEL_SUPPRESS_GAP) {
+    const attack = CombatSystem.playerAttack(enemyAtTarget);
+    if (!attack.forceHit && isSkillEffectActive('sureHit')) {
         addMessage({
             key: 'game.events.combat.sureHitIneffective',
             fallback: '敵のレベルが高すぎて必中攻撃の効果が及ばない…'
         });
     }
-    const accuracyMul = Number.isFinite(passiveMods?.accuracyMul) ? passiveMods.accuracyMul : 1;
-    const attackResult = CombatSystem.resolveAttack(
-        { level: playerEffectiveLevel, attack: playerEffectiveAttack },
-        { level: enemyLevel, defense: enemyEffectiveDefense || Math.floor((5 + Math.floor(dungeonLevel / 2)) / 2) },
-        {
-            attackerType: 'player',
-            defenderType: 'enemy',
-            attackerPos: { x: player.x, y: player.y },
-            defenderPos: { x: enemyAtTarget.x, y: enemyAtTarget.y },
-            forceHit,
-            accuracyMul,
-            damageDealtMul: passiveMods?.damageDealtMul,
-            critDamageMul: passiveMods?.critDamageMul,
-            difficultyType: 'deal'
-        }
-    );
+    const attackResult = CombatSystem.resolveAttack(attack);
     if (!attackResult.hit) {
         addMessage({
             key: 'game.events.combat.miss',
@@ -17928,8 +17832,6 @@ function performAttack(enemyAtTarget) {
         }
 
         const applied = domainResult.amount;
-        enemyAtTarget.hp -= applied;
-        recordAchievementEvent('damage_dealt', { amount: applied, enemy: sanitizeEnemySummary(enemyAtTarget) });
         const damageDisplay = formatNumberLocalized(applied);
         addMessage({
             key: 'game.events.combat.playerDamage',
@@ -17937,22 +17839,8 @@ function performAttack(enemyAtTarget) {
             params: { amount: damageDisplay }
         });
         const dmgText = (attackResult.crit ? '!' : '') + `${Math.min(applied, 999999999)}${applied>999999999?'+':''}`;
-        if (enemyAtTarget.hp <= 0) {
-            addMessage({
-                key: 'game.events.combat.enemyDefeated',
-                fallback: '敵を倒した！'
-            });
+        if (applyEnemyDamage(enemyAtTarget, applied, 'attack')) {
             addPopup(enemyAtTarget.x, enemyAtTarget.y, `${dmgText}☠`, '#ffffff', 1.3);
-            addDefeatedEnemy(enemyAtTarget); // Add defeat animation
-            gainSp(1, { silent: true });
-            grantExpFromEnemy(enemyAtTarget.level || 1, enemyAtTarget.boss || false);
-            recordAchievementEvent('enemy_defeated', { boss: !!enemyAtTarget.boss, level: enemyAtTarget.level, enemy: sanitizeEnemySummary(enemyAtTarget) });
-            if (enemyAtTarget.boss) {
-                recordAchievementEvent('boss_defeated', { level: enemyAtTarget.level, enemy: sanitizeEnemySummary(enemyAtTarget) });
-                tryGrantBossPassiveOrbReward();
-            }
-            if (enemyAtTarget.boss) bossAlive = false;
-            enemies.splice(enemies.indexOf(enemyAtTarget), 1);
         } else {
             addPopup(enemyAtTarget.x, enemyAtTarget.y, dmgText, attackResult.crit ? '#ffa94d' : '#ffffff', attackResult.crit ? 1.15 : 1);
         }
@@ -17989,29 +17877,11 @@ function damageMultiplierByLevelDiff_v2_disabled(levelDiff) {
     return levelDiff > 0 ? multiplier : 1 / multiplier;
 }
 
-function hitCheck(attackerLevel, defenderLevel, { accuracyMul = 1, evasionMul = 1 } = {}) {
-    const atkLevel = Number.isFinite(attackerLevel) ? attackerLevel : 1;
-    const defLevel = Number.isFinite(defenderLevel) ? defenderLevel : 1;
-    const diff = atkLevel - defLevel;
-    const abs = Math.abs(diff);
-    let chance;
-    if (abs >= 7 && diff < 0) {
-        chance = 0;
-    } else if (abs >= 3 && diff > 0) {
-        chance = 1;
-    } else if (abs >= 5 && diff < 0) {
-        chance = 0.5;
-    } else if (abs <= 2) {
-        chance = 0.8;
-    } else {
-        chance = 1;
-    }
-    const accuracy = Number.isFinite(accuracyMul) && accuracyMul > 0 ? accuracyMul : 1;
-    const evasion = Number.isFinite(evasionMul) && evasionMul > 0 ? evasionMul : 1;
-    const adjusted = Math.max(0, Math.min(1, chance * accuracy / evasion));
-    if (adjusted >= 1) return true;
-    if (adjusted <= 0) return false;
-    return Math.random() < adjusted;
+function hitCheck(attackerLevel, defenderLevel, options) {
+    const rate = CombatSystem.calculateHitRate(attackerLevel, defenderLevel, options);
+    if (rate >= 100) return true;
+    if (rate <= 0) return false;
+    return Math.random() < rate / 100;
 }
 
 function isCritical(attackerLevel, defenderLevel) {
@@ -18171,6 +18041,7 @@ function drawPopups() {
     for (let i = popups.length - 1; i >= 0; i--) {
         const p = popups[i];
         p.t += 1;
+        if (p.t > 60) popups.splice(i, 1);
         if (isDarknessActive() && Number.isFinite(p.x) && Number.isFinite(p.y) && !isTileVisible(p.x, p.y)) {
             continue;
         }
@@ -18202,8 +18073,6 @@ function drawPopups() {
 
         ctx.fillStyle = p.color;
         ctx.fillText(p.text, screenX, screenY);
-        
-        if (p.t > 60) popups.splice(i, 1);
     }
 }
 
@@ -18223,14 +18092,9 @@ function handlePlayerDeath(message) {
     }
     markUiDirty();
 
-    if (engine.gameOverSequence.burstTimeoutId) {
-        clearTimeout(engine.gameOverSequence.burstTimeoutId);
-    }
-    if (engine.gameOverSequence.overlayTimeoutId) {
-        clearTimeout(engine.gameOverSequence.overlayTimeoutId);
-    }
-
-    playerBurstEffect = null;
+    isGameOver = true;
+    if (btnBack) btnBack.disabled = true;
+    cancelRunTasks();
 
     const origin = {
         x: Number.isFinite(player?.x) ? player.x : (engine.gameOverSequence.origin?.x ?? 0),
@@ -18239,62 +18103,17 @@ function handlePlayerDeath(message) {
     const now = (typeof performance !== 'undefined' && typeof performance.now === 'function')
         ? performance.now()
         : Date.now();
-    const causeMessage = getLastMeaningfulLogLine() || deathMessage;
-
-    engine.gameOverSequence = {
-        active: true,
-        burstTimeoutId: null,
-        overlayTimeoutId: null,
-        causeMessage,
-        origin,
-        startedAt: now,
-    };
-
-    engine.gameOverSequence.burstTimeoutId = setTimeout(() => {
-        startPlayerBurstEffect();
-    }, GAME_OVER_BURST_DELAY_MS);
-
-    engine.gameOverSequence.overlayTimeoutId = setTimeout(() => {
-        const cause = getLastMeaningfulLogLine() || engine.gameOverSequence.causeMessage || defaultCause;
-        const normalizedCause = (typeof cause === 'string' && cause.trim()) ? cause : defaultCause;
-        playerBurstEffect = null;
+    engine.gameOverSequence = { active: true, origin, startedAt: now };
+    scheduleRunTask(startPlayerBurstEffect, GAME_OVER_BURST_DELAY_MS);
+    scheduleRunTask(() => {
         stopGameLoop();
-        cancelGameOverSequence();
-        setTimeout(() => {
-            presentGameOverResult(normalizedCause);
-        }, GAME_OVER_RESULT_DELAY_MS);
+        scheduleRunTask(() => presentGameOverResult(deathMessage), GAME_OVER_RESULT_DELAY_MS);
     }, GAME_OVER_OVERLAY_DELAY_MS);
-
-    playerTurn = false;
-    isGameOver = true;
-}
-
-function cancelGameOverSequence() {
-    if (engine.gameOverSequence.burstTimeoutId) {
-        clearTimeout(engine.gameOverSequence.burstTimeoutId);
-    }
-    if (engine.gameOverSequence.overlayTimeoutId) {
-        clearTimeout(engine.gameOverSequence.overlayTimeoutId);
-    }
-    engine.gameOverSequence.burstTimeoutId = null;
-    engine.gameOverSequence.overlayTimeoutId = null;
-    engine.gameOverSequence.active = false;
-    engine.gameOverSequence.causeMessage = '';
-    engine.gameOverSequence.origin = null;
-    engine.gameOverSequence.startedAt = 0;
 }
 
 function returnToSelectionAfterRunResult() {
-    cancelGameOverSequence();
-    playerBurstEffect = null;
-    stopGameLoop();
     dungeonLevel = 1;
-    player.hp = player.maxHp;
-    enforceEffectiveHpCap();
-    isGameOver = false;
-    playerTurn = true;
-    showSelectionScreen({ stopLoop: false, refillHp: true, resetModeToNormal: true, rebuildSelection: true });
-    try { saveAll(); } catch (err) {}
+    showSelectionScreen();
 }
 
 function presentGameOverResult(cause) {
@@ -18302,9 +18121,14 @@ function presentGameOverResult(cause) {
         returnToSelectionAfterRunResult();
         return;
     }
+    const restart = currentMode === 'blockdim' ? startGameFromBlockDim : startGameFromSelection;
     exitDungeonWithResult('gameOver', {
         cause,
-        onReturn: returnToSelectionAfterRunResult
+        onReturn: returnToSelectionAfterRunResult,
+        onRetry: () => {
+            returnToSelectionAfterRunResult();
+            restart();
+        }
     });
 }
 
@@ -18403,7 +18227,7 @@ function applyPostMoveEffects() {
     let iteration = 0;
     while (iteration < CONVEYOR_CHAIN_LIMIT) {
         iteration += 1;
-        const hazardsSuppressed = isFloorHazardSuppressed();
+        const hazardsSuppressed = !areFloorEffectsActive();
 
         const chestAtPlayer = chests.find(c => c.x === player.x && c.y === player.y);
         if (chestAtPlayer) {
@@ -18463,8 +18287,7 @@ function applyPostMoveEffects() {
                         }
                     } else {
                         const damage = hazardResult.amount;
-                        player.hp = Math.max(0, player.hp - damage);
-                        recordAchievementEvent('damage_taken', { amount: damage, source: 'poison-floor' });
+                        applyPlayerDamage(damage, 'poison-floor');
                         const damageDisplay = formatNumberLocalized(damage);
                         addMessage(translate('messages.domain.poisonFloorDamage', { amount: damageDisplay }));
                         addPopup(player.x, player.y, `-${Math.min(damage, 999999999)}${damage>999999999?'+':''}`, '#ff6b6b');
@@ -18509,8 +18332,7 @@ function applyPostMoveEffects() {
                         }
                     } else {
                         const damage = hazardResult.amount;
-                        player.hp = Math.max(0, player.hp - damage);
-                        recordAchievementEvent('damage_taken', { amount: damage, source: 'bomb-floor' });
+                        applyPlayerDamage(damage, 'bomb-floor');
                         const popupValue = `-${Math.min(damage, 999999999)}${damage>999999999?'+':''}`;
                         const damageDisplay = formatNumberLocalized(damage);
                         addMessage(translate('messages.domain.bombDamage', { amount: damageDisplay }));
@@ -18549,8 +18371,7 @@ function applyPostMoveEffects() {
                         key: 'game.events.progress.dungeonCleared',
                         fallback: 'ダンジョンを攻略した！'
                     });
-                    player.hp = player.maxHp;
-                    enforceEffectiveHpCap();
+                    player.hp = getEffectivePlayerMaxHp();
                     player.restoreSatietyToMax();
                     recordAchievementEvent('dungeon_cleared', {
                         mode: currentMode,
@@ -18571,9 +18392,7 @@ function applyPostMoveEffects() {
                     stopGameLoop();
                     exitDungeonWithResult('clear', {
                         cause: 'ダンジョンを攻略した！',
-                        onReturn: () => {
-                            showSelectionScreen({ stopLoop: true, refillHp: true, resetModeToNormal: true, rebuildSelection: true });
-                        }
+                        onReturn: showSelectionScreen
                     });
                 } else {
                     const previousFloor = dungeonLevel;
@@ -18686,6 +18505,7 @@ function attemptPlayerStep(dx, dy) {
 
     let nextX = targetX;
     let nextY = targetY;
+    let visitedIce;
 
     while (true) {
         const stepDx = nextX - player.x;
@@ -18695,6 +18515,11 @@ function attemptPlayerStep(dx, dy) {
         const result = moveTo(nextX, nextY);
         if (!result.continueSliding) return true;
         if (getTileFloorType(player.x, player.y) !== FLOOR_TYPE_ICE) break;
+        // A conveyor can send the same slide back to its starting ice tile.
+        visitedIce ??= new Set();
+        const ice = player.y * mapState.width + player.x;
+        if (visitedIce.has(ice)) break;
+        visitedIce.add(ice);
 
         if (!canActorLeaveTile('player', player.x, player.y, dx, dy)) break;
         const candidateX = player.x + dx;
@@ -18713,8 +18538,64 @@ function attemptPlayerStep(dx, dy) {
     return true;
 }
 
-// ゲームループ
-let gameLoopRunning = false;
+// 探索中の遅延処理だけをまとめて破棄する。セーブやミニゲームのタイマーは対象外。
+const runTimers = new Set();
+let gameFrame = null;
+let boardTouch = null;
+
+function scheduleRunTask(task, delay) {
+    const id = setTimeout(() => {
+        if (runTimers.delete(id)) task();
+    }, delay);
+    runTimers.add(id);
+}
+
+function cancelRunTasks() {
+    for (const id of runTimers) clearTimeout(id);
+    runTimers.clear();
+    autoItemCheckScheduled = false;
+    playerTurn = false;
+    boardTouch = null;
+    const toolbar = document.getElementById('dungeontoolbar');
+    if (toolbar) toolbar.inert = true;
+    if (sandboxInteractiveState.panelOpen) setSandboxPanelOpen(false, { silent: true });
+    if (godConsoleState.open) setGodConsoleOpen(false, { silent: true });
+    stopRareChestAnimation();
+    rareChestState.active = false;
+    rareChestState.pendingEnemyTurn = false;
+    rareChestState.chest = null;
+    [itemsModal, skillsModal, statusModal, enemyInfoModal, rareChestModal].forEach(closeModal);
+}
+
+function scheduleEnemyTurn() {
+    if (!isBoardRunning()) return;
+    playerTurn = false;
+    scheduleRunTask(enemyTurn, 100);
+}
+
+function startDungeonBoard() {
+    stopGameLoop();
+    isGameOver = false;
+    if (btnBack) btnBack.disabled = false;
+    selectionScreen.style.display = 'none';
+    gameScreen.style.display = 'block';
+    enterInGameLayout();
+    scheduleRunTask(() => {
+        resizeCanvasToStage();
+        generateLevel();
+        markUiDirty();
+        if (isSandboxActive()) {
+            addMessage({
+                key: 'game.events.sandbox.started',
+                fallback: 'サンドボックスを開始しました。経験値は獲得できません。'
+            });
+        }
+        gameLoopRunning = true;
+        playerTurn = true;
+        updateNoiseUiEffects();
+        gameLoop();
+    }, 100);
+}
 
 function gameLoop() {
     if (!gameLoopRunning) return; // Stop if game loop should not be running
@@ -18738,50 +18619,46 @@ function gameLoop() {
     updateProjectiles();
     updateDefeatedEnemies(); // Update defeat animations
 
-    requestAnimationFrame(gameLoop);
-}
-
-function startGameLoop() {
-    if (!gameLoopRunning) {
-        gameLoopRunning = true;
-        gameLoop();
-    }
+    if (gameLoopRunning) gameFrame = requestAnimationFrame(gameLoop);
 }
 
 function stopGameLoop() {
     gameLoopRunning = false;
+    if (gameFrame !== null) cancelAnimationFrame(gameFrame);
+    gameFrame = null;
+    cancelRunTasks();
+    stopNoiseUiEffects();
+    engine.gameOverSequence = createGameOverSequenceState();
+    playerBurstEffect = null;
+    defeatedEnemies.length = projectiles.length = popups.length = 0;
 }
 
-let playerTurn = true;
-
-// キーボード入力
+// キーボードとタッチの操作は同じターン処理に渡す。
 document.addEventListener('keydown', (event) => {
-    if (!playerTurn || isGameOver) return;
-    if (isAnyModalOpen()) return; // モーダル中はゲーム入力を無効化
-    if (isSandboxInteractiveEnabled() && sandboxInteractiveState.panelOpen) {
-        if (event.key === 'Escape') {
-            event.preventDefault();
-            setSandboxPanelOpen(false);
-        }
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.key === 'Escape' && sandboxInteractiveState.panelOpen && !isAnyModalOpen()) {
+        event.preventDefault();
+        setSandboxPanelOpen(false);
         return;
     }
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(event.key)) return;
     const target = event.target;
     if (target instanceof HTMLElement) {
-        if (target.closest('input, textarea, select')) return;
-        const editableAncestor = target.closest('[contenteditable]');
-        if (editableAncestor instanceof HTMLElement && editableAncestor.isContentEditable) return;
-        if (target.isContentEditable) return;
+        if (target.closest('input, textarea, select') || target.isContentEditable) return;
+        if (event.key === ' ' && target.closest('button')) return;
     }
-    const actionableKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '];
-    if (actionableKeys.includes(event.key) && isPlayerStatusActive('paralysis')) {
-        if (event.key === ' ') event.preventDefault();
-        if (skipTurnDueToParalysis()) return;
-    }
+    if (!canUseBoard()) return;
+    event.preventDefault();
+    performBoardAction(event.key);
+});
+
+function performBoardAction(key) {
+    if (!playerTurn || skipTurnDueToParalysis()) return;
     ensureAudio(); // 初回入力でオーディオ解放
 
     let acted = false;
 
-    switch (event.key) {
+    switch (key) {
         case 'ArrowUp':
             player.facing = 'up';
             acted = attemptPlayerStep(0, -1);
@@ -18799,54 +18676,67 @@ document.addEventListener('keydown', (event) => {
             acted = attemptPlayerStep(1, 0);
             break;
         case ' ': // Spacebar attack
-            event.preventDefault();
             attackInDirection();
             return;
         default:
             return;
     }
 
-    if (acted) {
+    if (acted && isBoardRunning()) {
         const alive = onPlayerActionCommitted({ type: 'move' });
         if (!alive) return;
         if (rareChestState.active || rareChestState.pendingEnemyTurn) {
             playerTurn = false;
             return;
         }
-        if (!isGameOver && gameLoopRunning) {
-            playerTurn = false;
-            setTimeout(enemyTurn, 100);
-        } else if (!isGameOver) {
-            playerTurn = true;
-        }
+        scheduleEnemyTurn();
     }
-});
+}
 
 document.addEventListener('keydown', (event) => {
-    if (!rareChestState.active) return;
+    if (!rareChestState.active || !isBoardRunning() || event.target === rareChestStopButton) return;
     if (event.key === ' ' || event.key === 'Enter') {
         event.preventDefault();
         finalizeRareChestAttempt({ manual: true });
     }
 });
 
-// 敵クリックでステータス表示と予測ダメージ
-canvas.addEventListener('click', (e) => {
+function inspectBoardAt(point, touch = false) {
+    if (!playerTurn || !canUseBoard()) return;
     const rect = canvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-    
-    // キャンバスの現在のサイズで計算
-    const cellW = canvas.width / VIEWPORT_WIDTH;
-    const cellH = canvas.height / VIEWPORT_HEIGHT;
-    const tx = Math.floor(mx / cellW) + camera.x;
-    const ty = Math.floor(my / cellH) + camera.y;
-    
-    const enemy = enemies.find(en => en.x === tx && en.y === ty);
-    if (enemy) {
-        showEnemyInfo(enemy);
+    const tx = Math.floor((point.clientX - rect.left) * VIEWPORT_WIDTH / rect.width) + camera.x;
+    const ty = Math.floor((point.clientY - rect.top) * VIEWPORT_HEIGHT / rect.height) + camera.y;
+    if (touch && tx === player.x && ty === player.y) {
+        performBoardAction(' ');
+        return;
     }
-});
+    if (isDarknessActive() && !isTileVisible(tx, ty)) return;
+    const enemy = enemies.find(en => en.x === tx && en.y === ty);
+    if (enemy) showEnemyInfo(enemy);
+}
+
+canvas.addEventListener('click', event => inspectBoardAt(event));
+canvas.addEventListener('touchstart', event => {
+    boardTouch = event.touches.length === 1 && playerTurn && canUseBoard() ? event.touches[0] : null;
+}, { passive: true });
+canvas.addEventListener('touchcancel', () => { boardTouch = null; });
+canvas.addEventListener('touchend', event => {
+    const start = boardTouch;
+    boardTouch = null;
+    if (!start || event.touches.length) return;
+    if (event.cancelable) event.preventDefault(); // 合成クリックとの二重入力を防ぐ
+    if (!canUseBoard()) return;
+    const end = event.changedTouches[0];
+    const dx = end.clientX - start.clientX;
+    const dy = end.clientY - start.clientY;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 18) {
+        inspectBoardAt(end, true);
+    } else if (Math.abs(dx) > Math.abs(dy)) {
+        performBoardAction(dx > 0 ? 'ArrowRight' : 'ArrowLeft');
+    } else {
+        performBoardAction(dy > 0 ? 'ArrowDown' : 'ArrowUp');
+    }
+}, { passive: false });
 
 function getEnemyMovePreferences(dx, dy) {
     const prefs = [];
@@ -18904,26 +18794,7 @@ function executeEnemyAttack(enemy, stepX, stepY) {
     if (isSandboxGodModeEnabled() || isSandboxNoClipEnabled()) {
         return;
     }
-    const passiveMods = getPassiveOrbModifiers();
-    const playerEffectiveLevel = getEffectivePlayerLevel();
-    const playerEffectiveDefense = getEffectivePlayerDefense();
-    const enemyEffectiveLevel = getEffectiveEnemyLevel(enemy);
-    const evasionMul = Number.isFinite(passiveMods?.evasionMul) && passiveMods.evasionMul > 0 ? passiveMods.evasionMul : 1;
-    const attackResult = CombatSystem.resolveAttack(
-        { level: enemyEffectiveLevel, attack: getEffectiveEnemyAttack(enemy) },
-        { level: playerEffectiveLevel, defense: playerEffectiveDefense },
-        {
-            attackerType: 'enemy',
-            defenderType: 'player',
-            attackerPos: { x: enemy.x, y: enemy.y },
-            defenderPos: { x: player.x, y: player.y },
-            evasionMul,
-            difficultyType: 'take',
-            preDomainMultiplier: Number.isFinite(passiveMods?.damageTakenMul) && passiveMods.damageTakenMul > 0
-                ? passiveMods.damageTakenMul
-                : 1
-        }
-    );
+    const attackResult = CombatSystem.resolveAttack(CombatSystem.enemyAttack(enemy));
     if (!attackResult.hit) {
         addMessage({
             key: 'game.events.combat.enemyMissed',
@@ -18958,8 +18829,7 @@ function executeEnemyAttack(enemy, stepX, stepY) {
     }
 
     const applied = domainResult.amount;
-    player.hp = Math.max(0, player.hp - applied);
-    recordAchievementEvent('damage_taken', { amount: applied, source: 'enemy', enemy: sanitizeEnemySummary(enemy) });
+    applyPlayerDamage(applied, 'enemy', enemy);
     const damageDisplay = formatNumberLocalized(applied);
     addMessage({
         key: 'game.events.combat.enemyAttackDamage',
@@ -19027,12 +18897,12 @@ function applyKnockbackFromEnemy(enemy, stepX, stepY) {
     }
     updateCamera();
     applyPostMoveEffects();
+    if (isGameOver || gamePresenter.hasRunResultOverlay()) return;
     if (collided) {
         const collisionDamage = Math.max(1, Math.floor(getEffectivePlayerMaxHp() * 0.15));
         const passiveMods = getPassiveOrbModifiers();
         const scaledDamage = Math.max(0, Math.floor(collisionDamage * (Number.isFinite(passiveMods?.damageTakenMul) && passiveMods.damageTakenMul > 0 ? passiveMods.damageTakenMul : 1)));
-        player.hp = Math.max(0, player.hp - scaledDamage);
-        recordAchievementEvent('damage_taken', { amount: scaledDamage, source: 'collision' });
+        applyPlayerDamage(scaledDamage, 'collision');
         const damageDisplay = formatNumberLocalized(scaledDamage);
         addMessage({
             key: 'game.events.combat.knockbackCollision',
@@ -19304,8 +19174,7 @@ function consumePotion30({ reason = 'manual' } = {}) {
         const damage = result.amount;
         const passiveMods = getPassiveOrbModifiers();
         const scaledDamage = Math.max(0, Math.floor(damage * (Number.isFinite(passiveMods?.damageTakenMul) && passiveMods.damageTakenMul > 0 ? passiveMods.damageTakenMul : 1)));
-        player.hp = Math.max(0, player.hp - scaledDamage);
-        recordAchievementEvent('damage_taken', { amount: scaledDamage, source: 'reverse-potion' });
+        applyPlayerDamage(scaledDamage, 'reverse-potion');
         const damageDisplay = formatNumberLocalized(scaledDamage);
         const damageMessage = isAuto
             ? {
@@ -19455,17 +19324,18 @@ btnImport && btnImport.addEventListener('click', () => importFileInput.click());
 importFileInput && importFileInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    const text = await file.text();
     try {
-        const data = JSON.parse(text);
-        applyGameStateSnapshot(data, { applyUI: true });
-        showSelectionScreen({ stopLoop: true, refillHp: false, resetModeToNormal: false, rebuildSelection: false });
+        const data = JSON.parse(await file.text());
+        importGameStateSnapshot(data);
         addMessage({
             key: 'game.events.data.imported',
             fallback: 'データをインポートしました'
         });
-        saveAll();
-    } catch {}
+    } catch (error) {
+        window.alert(error?.userMessage || translate('game.events.data.importError'));
+    } finally {
+        e.target.value = '';
+    }
 });
 usePotion30Btn && usePotion30Btn.addEventListener('click', () => {
     consumePotion30({ reason: 'manual' });
@@ -19490,10 +19360,12 @@ offerPotion30Btn && offerPotion30Btn.addEventListener('click', () => {
         });
         return;
     }
-    player.inventory.potion30 -= 1;
+    if (isSandboxGodModeEnabled()) return;
     const gained = gainSp(SP_SACRIFICE_VALUE, { silent: true });
+    if (gained <= 0) return;
+    player.inventory.potion30 -= 1;
     playSfx('pickup');
-    const display = floorSpValue(gained);
+    const display = formatNumberLocalized(gained);
     addMessage({
         key: 'game.events.sp.offered',
         fallback: () => `回復アイテムを捧げ、SPを${display}獲得した。`,
@@ -19536,7 +19408,7 @@ throwPotion30Btn && throwPotion30Btn.addEventListener('click', () => {
     }
     const enemyLevel = getEffectiveEnemyLevel(target);
     const playerLevel = getEffectivePlayerLevel();
-    if (enemyLevel >= playerLevel + 8) {
+    if (enemyLevel >= playerLevel + SP_HIGH_LEVEL_SUPPRESS_GAP) {
         addMessage({
             key: 'game.events.items.throwIneffective',
             fallback: '敵のレベルが高すぎて投げつけても効果がなかった…'
@@ -19569,8 +19441,6 @@ throwPotion30Btn && throwPotion30Btn.addEventListener('click', () => {
     }
 
     const damage = result.amount;
-    target.hp -= damage;
-    recordAchievementEvent('damage_dealt', { amount: damage, enemy: sanitizeEnemySummary(target), method: 'potion_throw' });
     const damageDisplay = formatNumberLocalized(damage);
     addMessage({
         key: 'game.events.items.throwDamage',
@@ -19579,22 +19449,8 @@ throwPotion30Btn && throwPotion30Btn.addEventListener('click', () => {
     });
     addPopup(target.x, target.y, `-${Math.min(damage, 999999999)}${damage>999999999?'+':''}`, '#ffa94d', 1.1);
 
-    if (target.hp <= 0) {
-        addMessage({
-            key: 'game.events.combat.enemyDefeated',
-            fallback: '敵を撃破した！'
-        });
+    if (applyEnemyDamage(target, damage, 'potion_throw')) {
         addPopup(target.x, target.y, '☠', '#ffffff', 1.2);
-        addDefeatedEnemy(target);
-        gainSp(1, { silent: true });
-        grantExpFromEnemy(target.level || 1, target.boss || false);
-        recordAchievementEvent('enemy_defeated', { boss: !!target.boss, level: target.level, enemy: sanitizeEnemySummary(target) });
-        if (target.boss) {
-            recordAchievementEvent('boss_defeated', { level: target.level, enemy: sanitizeEnemySummary(target) });
-            bossAlive = false;
-        }
-        const idx = enemies.indexOf(target);
-        if (idx >= 0) enemies.splice(idx, 1);
     }
 
     markUiDirty();
@@ -19864,7 +19720,7 @@ updateGodConsoleAvailability();
 updateGodConsoleModeLabel();
 
 document.addEventListener('keydown', (event) => {
-    if (!isGameScreenVisible()) return;
+    if (!isBoardRunning()) return;
     if (!isSandboxInteractiveEnabled()) return;
     const key = event.key;
     if (key !== 'm' && key !== 'M') return;
@@ -19911,14 +19767,23 @@ function grantExpFromEnemy(enemyLevel, isBoss = false) {
     grantExp(gained, { source: 'battle', reason: isBoss ? 'boss' : '', popup: false });
 }
 
-// ロード
+// ロード完了まで自動保存しない。壊れた原文は明示的な復元が選ばれるまで保護する。
 try {
-    const raw = localStorage.getItem('roguelike_save_v1');
-    if (raw) {
-        const data = JSON.parse(raw);
-        applyGameStateSnapshot(data, { applyUI: false });
+    gameSaveBaseline = localStorage.getItem(GAME_SAVE_KEY);
+    if (gameSaveBaseline !== null) {
+        const data = JSON.parse(gameSaveBaseline);
+        const initial = getGameStateSnapshot();
+        try {
+            applyGameStateSnapshot(data, { applyUI: false });
+        } catch (error) {
+            applyGameStateSnapshot(initial, { applyUI: false });
+            throw error;
+        }
     }
-} catch {}
+    gameSaveBlocked = false;
+} catch (error) {
+    reportSaveFailure(gameSaveError(gameSaveBaseline === undefined ? 'storageUnavailable' : 'unreadable'));
+}
 
 // 共通EXP付与（ミニゲー/戦闘 共用）
 function spendExp(amount, opts = { source: 'misc', reason: '', popup: true }) {
@@ -19926,25 +19791,36 @@ function spendExp(amount, opts = { source: 'misc', reason: '', popup: true }) {
     if (!Number.isFinite(v) || v <= 0) return 0;
     let remaining = v;
     let totalSpent = 0;
-    while (remaining > 0) {
+    if (opts.source === 'mini') {
+        // Custom tasks can cost many levels’ worth of EXP. Settle once,
+        // leaving the same residual EXP and floor of level 1 as repeated spends.
         const available = Math.max(0, Math.floor(Number(player.exp) || 0));
-        if (available >= remaining) {
-            player.exp = available - remaining;
-            totalSpent += remaining;
-            remaining = 0;
-            break;
+        const levels = Math.min(Math.max(0, player.level - 1), Math.ceil(Math.max(0, v - available) / 1000));
+        if (levels > 0) adjustPlayerLevel(-levels);
+        const total = available + levels * 1000;
+        totalSpent = Math.min(v, total);
+        player.exp = total - totalSpent;
+    } else {
+        while (remaining > 0) {
+            const available = Math.max(0, Math.floor(Number(player.exp) || 0));
+            if (available >= remaining) {
+                player.exp = available - remaining;
+                totalSpent += remaining;
+                remaining = 0;
+                break;
+            }
+            if (available > 0) {
+                player.exp = 0;
+                totalSpent += available;
+                remaining -= available;
+            }
+            if (remaining <= 0) break;
+            const leveledDown = adjustPlayerLevel(-1);
+            if (leveledDown >= 0) {
+                break;
+            }
+            player.exp = Math.max(0, Math.floor(Number(player.exp) || 0) + 1000);
         }
-        if (available > 0) {
-            player.exp = 0;
-            totalSpent += available;
-            remaining -= available;
-        }
-        if (remaining <= 0) break;
-        const leveledDown = adjustPlayerLevel(-1);
-        if (leveledDown >= 0) {
-            break;
-        }
-        player.exp = Math.max(0, Math.floor(Number(player.exp) || 0) + 1000);
     }
     const normalizedExp = Math.max(0, Math.floor(Number(player.exp) || 0));
     player.exp = normalizedExp;
@@ -19962,8 +19838,8 @@ function spendExp(amount, opts = { source: 'misc', reason: '', popup: true }) {
         } catch {}
     }
     try { markUiDirty(); } catch {}
-    try { renderMiniExpPlayerHud(); } catch {}
-    try { saveAll(); } catch {}
+    if (!__miniAwardDepth) { try { renderMiniExpPlayerHud(); } catch {} }
+    scheduleSaveAll();
     return totalSpent;
 }
 
@@ -19973,26 +19849,18 @@ function grantExp(amount, opts = { source: 'misc', reason: '', popup: true }) {
         return 0;
     }
     const v = Math.max(0, Number(amount) || 0);
-    if (v <= 0) return 0;
-    player.exp = (player.exp || 0) + v;
+    const nextExp = (player.exp || 0) + v;
+    if (v <= 0 || !Number.isFinite(nextExp)) return 0;
+    player.exp = nextExp;
     recordAchievementEvent('exp_earned', { amount: v, source: opts?.source, reason: opts?.reason });
-    let leveled = 0;
     while (player.exp >= 1000) {
-        player.exp -= 1000;
+        const levels = opts.source === 'mini' ? Math.floor(player.exp / 1000) : 1;
+        player.exp -= levels * 1000;
         const beforeLevel = player.level;
         const beforeMaxHp = player.maxHp;
         const beforeAttack = player.attack;
         const beforeDefense = player.defense;
-        player.level += 1;
-        player.maxHp += 5;
-        player.attack += 1;
-        player.defense += 1;
-        player.hp = player.maxHp;
-        player.restoreSatietyToMax();
-        enforceEffectiveHpCap();
-        updatePlayerSpCap({ silent: false });
-        leveled++;
-        refreshGeneratorHazardSuppression();
+        adjustPlayerLevel(levels);
         try { showLevelUpPopup(); } catch {}
         try {
             const levelDisplay = formatNumberLocalized(player.level);
@@ -20043,8 +19911,8 @@ function grantExp(amount, opts = { source: 'misc', reason: '', popup: true }) {
     }
     refreshSatietyActivation({ notify: true });
     try { markUiDirty(); } catch {}
-    try { renderMiniExpPlayerHud(); } catch {}
-    try { saveAll(); } catch {}
+    if (!__miniAwardDepth) { try { renderMiniExpPlayerHud(); } catch {} }
+    scheduleSaveAll();
     return v;
 }
 
@@ -20099,8 +19967,7 @@ function buildSelection() {
         if (engine.selectedDungeonBase) {
             showDungeonDetail(engine.selectedDungeonBase); // 難易度変更時に更新
         }
-        persistSelection(); 
-        saveAll(); 
+        persistSelection();
     };
     const expMaxSelect = 1000;
     const toggleTitleCollapsed = translateOrFallback('selection.playerStatus.toggle.expand', '展開');
@@ -20176,6 +20043,7 @@ function persistSelection() {
 }
 
 function startGameFromSelection() {
+    if (isGameScreenVisible()) return;
     // 初期階層
     currentMode = 'normal';
     restoreRandom();
@@ -20183,23 +20051,12 @@ function startGameFromSelection() {
     updateMapSize(); // Ensure proper map size for level 1
     resetPlayerStatusEffects();
     engine.beginDungeonRunContext({ source: 'selection' });
-    selectionScreen.style.display = 'none';
-    gameScreen.style.display = 'block';
-    enterInGameLayout();
-    
-    // Force canvas resize and immediate render with proper timing
-    setTimeout(() => {
-        resizeCanvasToStage();
-        generateLevel();
-        markUiDirty();
-
-        // Start game loop
-        startGameLoop();
-    }, 100); // Increased timeout for better initialization
+    startDungeonBoard();
 }
 
 // BlockDim でゲーム開始
 function startGameFromBlockDim() {
+    if (isGameScreenVisible()) return;
     // Validate spec
     if (!blockDimState?.spec) {
         addMessage({
@@ -20215,15 +20072,7 @@ function startGameFromBlockDim() {
     reseedBlockDimForFloor();
     resetPlayerStatusEffects();
     engine.beginDungeonRunContext({ source: 'blockdim' });
-    selectionScreen.style.display = 'none';
-    gameScreen.style.display = 'block';
-    enterInGameLayout();
-    setTimeout(() => {
-        resizeCanvasToStage();
-        generateLevel();
-        markUiDirty();
-        startGameLoop();
-    }, 100);
+    startDungeonBoard();
     // 履歴に追加
     pushGateHistoryFromCurrent();
     saveAll();
@@ -20231,15 +20080,14 @@ function startGameFromBlockDim() {
 
 // 戻るボタンで選択に戻る（共通関数経由）
 btnBack && btnBack.addEventListener('click', () => {
+    if (!isGameScreenVisible() || isGameOver || gamePresenter.hasRunResultOverlay() || isAnyModalOpen()) return;
     if (isDungeonRunActive()) {
         stopGameLoop();
         exitDungeonWithResult('retreat', {
-            onReturn: () => {
-                showSelectionScreen({ stopLoop: true, refillHp: true, resetModeToNormal: true, rebuildSelection: true });
-            }
+            onReturn: showSelectionScreen
         });
     } else {
-        showSelectionScreen({ stopLoop: true, refillHp: true, resetModeToNormal: true, rebuildSelection: true });
+        showSelectionScreen();
     }
 });
 
@@ -21457,8 +21305,7 @@ function createMiniGameDungeonApi() {
                 generateCircleRoomsType();
                 break;
             case 'mixed':
-                generateMixedType();
-                break;
+                return generateMixedType();
             default:
                 generateFieldType();
                 break;
@@ -21599,8 +21446,8 @@ function createMiniGameDungeonApi() {
         const normalizedInput = normalizeTypeInput(options.type);
         let targetType = findMatchingType(normalizedInput, availableTypes);
         if (!targetType) targetType = pickRandomFrom(availableTypes) || 'field';
-        const width = clampDimension(options.tilesX ?? options.width ?? options.cols ?? options.columns, mapState.width || 60);
-        const height = clampDimension(options.tilesY ?? options.height ?? options.rows ?? options.lines, mapState.height || 45);
+        let width = clampDimension(options.tilesX ?? options.width ?? options.cols ?? options.columns, mapState.width || 60);
+        let height = clampDimension(options.tilesY ?? options.height ?? options.rows ?? options.lines, mapState.height || 45);
         const floorNumber = Number.isFinite(options.floor) ? Math.max(1, Math.floor(options.floor)) : 1;
         const prevState = {
             map,
@@ -21615,23 +21462,13 @@ function createMiniGameDungeonApi() {
         let actualType = targetType;
         let generationError = null;
         try {
-            mapState.setSize(width, height);
-            map = mapState.setMap(Array.from({ length: height }, () => Array(width).fill(1)));
-            tileMeta = mapState.setTileMetaGrid(Array.from({ length: height }, () => Array(width).fill(null)));
+            resetGenerationGrid(width, height);
             dungeonLevel = floorNumber;
             lastGeneratedGenType = targetType;
             if (DungeonGenRegistry && DungeonGenRegistry.has(targetType)) {
-                try {
-                    runAddonGenerator(targetType);
-                } catch (err) {
-                    generationError = err;
-                    console.warn('MiniGame dungeon addon generation failed, fallback to field', err);
-                    targetType = 'field';
-                    lastGeneratedGenType = 'field';
-                    runBuiltinGenerator('field');
-                }
+                generationError = runAddonGenerator(targetType);
             } else {
-                runBuiltinGenerator(targetType);
+                generationError = runBuiltinGenerator(targetType) || null;
             }
             for (let x = 0; x < mapState.width; x++) {
                 map[0][x] = 1;
@@ -21644,6 +21481,9 @@ function createMiniGameDungeonApi() {
             ensureMinimumFloors(10);
             tilesSnapshot = cloneTiles(map);
             metaSnapshot = cloneTileMetaGrid(tileMeta);
+            // Fixed layouts may have resized the grid.
+            width = mapState.width;
+            height = mapState.height;
             actualType = lastGeneratedGenType || targetType;
         } catch (err) {
             generationError = err;
@@ -22066,37 +21906,47 @@ function damagePlayerFromMini(amount, opts = {}) {
     return adjustPlayerHpFromMini(-Math.abs(value), opts);
 }
 
-function awardXpFromMini(n, meta = null) {
-    const amount = Number(n) || 0;
-    if (!Number.isFinite(amount) || amount === 0) return 0;
-    ensureAudio();
-    const isGain = amount > 0;
-    if (isGain) playSfx && playSfx('pickup');
-    else playSfx && playSfx('damage');
-    const metaObj = (meta && typeof meta === 'object') ? meta : null;
-    const reasonText = metaObj?.reason || metaObj?.type || (typeof meta === 'string' ? meta : '');
-    const gameId = metaObj?.gameId || (typeof meta === 'string' ? meta : (miniExpState.selected || 'unknown'));
-    let delta = 0;
-    if (isGain) {
-        const gained = grantExp(amount, { source: 'mini', reason: reasonText, popup: false });
-        if (!gained) return 0;
-        delta = Number(gained) || 0;
-        showMiniExpBadge(`+${Math.floor(delta)} EXP`, { tone: 'gain' });
-    } else {
-        const spent = spendExp(-amount, { source: 'mini', reason: reasonText, popup: false });
-        if (!spent) return 0;
-        delta = -Number(spent || 0);
-        showMiniExpBadge(`-${Math.floor(spent)} EXP`, { tone: 'loss' });
+function flushMiniAwardUi() {
+    if (__miniAwardFrame !== null) {
+        cancelAnimationFrame(__miniAwardFrame);
+        __miniAwardFrame = null;
     }
+    const delta = __miniPendingBadge;
+    __miniPendingBadge = 0;
     renderMiniExpPlayerHud();
-    __miniSessionExp += delta;
+    renderMiniExpRecords();
+    if (delta) {
+        const amount = formatNumberLocalized(Math.abs(delta), { maximumFractionDigits: 2 });
+        showMiniExpBadge(`${delta > 0 ? '+' : '-'}${amount} EXP`, { tone: delta > 0 ? 'gain' : 'loss' });
+    }
+}
+
+const MINI_MAX_AWARD = 99999999; // Largest supported custom ToDo EXP value.
+function awardXpFromMini(session, n, meta = null) {
+    if (__miniSession !== session || session.closing || __miniPaused) return 0;
+    const amount = Number(n);
+    if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > MINI_MAX_AWARD) return 0;
+    const reason = typeof meta === 'string' ? meta : meta?.reason || meta?.type;
+    let delta;
+    __miniAwardDepth++;
     try {
-        const gid = gameId || miniExpState.selected || 'unknown';
-        const rec = (miniExpState.records[gid] ||= { id: gid, bestScore: 0, totalPlays: 0, totalExpEarned: 0, lastPlayedAt: 0 });
-        rec.totalExpEarned = (rec.totalExpEarned||0) + delta;
-        renderMiniExpRecords();
-        saveAll();
-    } catch {}
+        delta = amount > 0
+            ? grantExp(amount, { source: 'mini', reason, popup: false })
+            : -spendExp(-amount, { source: 'mini', reason, popup: false });
+        if (!delta) return 0;
+        __miniSessionExp += delta;
+        const rec = (miniExpState.records[session.id] ||= { id: session.id, bestScore: 0, totalPlays: 0, totalExpEarned: 0, lastPlayedAt: 0 });
+        rec.totalExpEarned = (rec.totalExpEarned || 0) + delta;
+        scheduleSaveAll();
+    } finally {
+        __miniAwardDepth--;
+    }
+    if (__miniAwardFrame === null) {
+        ensureAudio();
+        playSfx && playSfx(delta > 0 ? 'pickup' : 'damage');
+        __miniAwardFrame = requestAnimationFrame(flushMiniAwardUi);
+    }
+    __miniPendingBadge += delta;
     return delta;
 }
 
@@ -22105,22 +21955,21 @@ function getMiniExpBalance() {
 }
 window.getMiniExpBalance = getMiniExpBalance;
 
-async function startSelectedMiniGame() {
-    if (!miniExpState.selected || __currentMini) return;
-    const list = __miniManifest || await loadMiniManifestOnce();
-    const def = list.find(x => x.id === miniExpState.selected);
-    if (!def) return;
+async function startSelectedMiniGame(id = miniExpState.selected) {
+    if (!id || __miniSession) return;
+    const session = { id, closing: false };
+    __miniSession = session;
     if (miniexpStartBtn) miniexpStartBtn.disabled = true;
     setMiniExpPlaceholderState('game-loading');
-    let mod = null;
+    let mod, def, list;
     try {
+        list = __miniManifest || await loadMiniManifestOnce();
+        def = list.find(x => x.id === id);
+        if (!def) throw new Error('Mini-game not found');
         mod = await loadMiniGameScript(def);
+        if (typeof mod?.create !== 'function') throw new Error('Mini-game cannot be created');
     } catch (err) {
-        setMiniExpPlaceholderState('game-load-error');
-        if (miniexpStartBtn) miniexpStartBtn.disabled = false;
-        return;
-    }
-    if (!mod || typeof mod.create !== 'function') {
+        __miniSession = null;
         setMiniExpPlaceholderState('game-load-error');
         if (miniexpStartBtn) miniexpStartBtn.disabled = false;
         return;
@@ -22156,25 +22005,35 @@ async function startSelectedMiniGame() {
             shortcuts: shortcutController,
             player: playerApi,
             dungeon: createMiniGameDungeonApi(),
-            localization
-        };
-        runtime = mod.create(miniexpContainer, (n, meta) => {
-            let payload;
-            if (meta && typeof meta === 'object') {
-                payload = Object.assign({ gameId: def.id }, meta);
-            } else if (typeof meta === 'string') {
-                payload = { gameId: def.id, reason: meta };
-            } else {
-                payload = { gameId: def.id };
+            localization,
+            requestQuit: () => {
+                if (__miniSession === session && __currentMini) quitMiniGame();
             }
-            return awardXpFromMini(n, payload);
-        }, createOptions);
+        };
+        const guardedPlayer = Object.fromEntries(Object.entries(playerApi).map(([key, fn]) => [
+            key,
+            key === 'getState' ? fn : (...args) => {
+                if (__miniSession !== session || session.closing || __miniPaused) return undefined;
+                return fn(...args);
+            }
+        ]));
+        createOptions.player = guardedPlayer;
+        runtime = mod.create(miniexpContainer, (n, meta) => awardXpFromMini(session, n, meta), createOptions);
+        if (!runtime || !['object', 'function'].includes(typeof runtime)) {
+            throw new TypeError('Mini-game did not return a runtime');
+        }
+        if (typeof runtime.start === 'function') runtime.start();
     } catch (err) {
+        session.closing = true;
+        try { destroyMiniRuntime(runtime); } catch {}
+        __miniSession = null;
+        if (miniexpContainer) miniexpContainer.replaceChildren();
+        resetMiniShortcutState();
         setMiniExpPlaceholderState('game-start-error');
         if (miniexpStartBtn) miniexpStartBtn.disabled = false;
+        console.warn('Failed to start MiniExp game:', def.id, err);
         return;
     }
-    try { runtime.start(); } catch {}
     __currentMini = runtime;
     __miniPaused = false;
     const fallbackName = resolveMiniGameText(def, 'name') || def.id;
@@ -22187,29 +22046,36 @@ async function startSelectedMiniGame() {
     if (miniexpQuitBtn) miniexpQuitBtn.disabled = false;
 }
 
+function destroyMiniRuntime(runtime) {
+    if (typeof runtime?.destroy === 'function') runtime.destroy();
+    else if (typeof runtime === 'function') runtime();
+}
+
 function quitMiniGame() {
-    if (!__currentMini) return;
-    let finalScore = NaN;
-    try { __currentMini.stop && __currentMini.stop(); } catch {}
+    const session = __miniSession;
+    const runtime = __currentMini;
+    if (!runtime || !session || session.closing) return;
+    session.closing = true;
+    let finalScore;
+    try { runtime.stop?.(); } catch {}
     try {
-        finalScore = (typeof __currentMini.getScore === 'function') ? Number(__currentMini.getScore()) : NaN;
+        finalScore = typeof runtime.getRecordScore === 'function'
+            ? runtime.getRecordScore() : runtime.getScore?.();
     } catch {}
-    try { __currentMini.destroy && __currentMini.destroy(); } catch {}
-    // 記録更新（プレイ回数/ベストスコア/最終プレイ時刻）
-    try {
-        const gid = miniExpState.selected || 'unknown';
-        const rec = (miniExpState.records[gid] ||= { id: gid, bestScore: 0, totalPlays: 0, totalExpEarned: 0, lastPlayedAt: 0 });
-        rec.totalPlays = (rec.totalPlays||0) + 1;
-        rec.lastPlayedAt = Date.now();
-        const sc = finalScore;
-        if (Number.isFinite(sc)) rec.bestScore = Math.max(rec.bestScore||0, sc);
-        renderMiniExpRecords();
-        saveAll();
-    } catch {}
+    try { destroyMiniRuntime(runtime); } catch {}
+    const gid = session.id;
+    const rec = (miniExpState.records[gid] ||= { id: gid, bestScore: 0, totalPlays: 0, totalExpEarned: 0, lastPlayedAt: 0 });
+    rec.totalPlays = (rec.totalPlays || 0) + 1;
+    rec.lastPlayedAt = Date.now();
+    if (Number.isFinite(finalScore)) rec.bestScore = Math.max(rec.bestScore || 0, finalScore);
     __currentMini = null;
+    __miniSession = null;
     __miniPaused = false;
-    if (miniexpContainer) miniexpContainer.innerHTML = '';
-    if (miniexpStartBtn) miniexpStartBtn.disabled = false;
+    if (miniexpContainer) {
+        miniexpContainer.inert = false;
+        miniexpContainer.replaceChildren();
+    }
+    if (miniexpStartBtn) miniexpStartBtn.disabled = !miniExpState.selected;
     if (miniexpPauseBtn) {
         miniexpPauseBtn.disabled = true;
         updateMiniExpPauseButtonLabel(false);
@@ -22217,6 +22083,8 @@ function quitMiniGame() {
     if (miniexpRestartBtn) miniexpRestartBtn.disabled = true;
     if (miniexpQuitBtn) miniexpQuitBtn.disabled = true;
     resetMiniShortcutState();
+    flushMiniAwardUi();
+    saveAll();
 }
 
 miniexpStartBtn && miniexpStartBtn.addEventListener('click', () => {
@@ -22228,29 +22096,42 @@ miniexpQuitBtn && miniexpQuitBtn.addEventListener('click', quitMiniGame);
 
 miniexpPauseBtn && miniexpPauseBtn.addEventListener('click', () => {
     if (!__currentMini) return;
-    if (!__miniPaused) {
-        __currentMini.stop && __currentMini.stop();
-        __miniPaused = true;
-        updateMiniExpPauseButtonLabel(true);
-    } else {
-        __currentMini.start && __currentMini.start();
-        __miniPaused = false;
-        updateMiniExpPauseButtonLabel(false);
+    __miniPaused = !__miniPaused;
+    if (miniexpContainer) miniexpContainer.inert = __miniPaused;
+    try {
+        if (__miniPaused) {
+            __currentMini.stop?.();
+            flushPendingSave();
+        } else {
+            __currentMini.start?.();
+        }
+    } catch (error) {
+        console.warn('Failed to change MiniExp pause state', error);
+        quitMiniGame();
+        return;
     }
+    updateMiniExpPauseButtonLabel(__miniPaused);
 });
-miniexpRestartBtn && miniexpRestartBtn.addEventListener('click', async () => {
-    if (!miniExpState.selected) return;
+miniexpRestartBtn && miniexpRestartBtn.addEventListener('click', () => {
+    const activeId = __miniSession?.id;
+    if (!__currentMini || !activeId) return;
+    const def = __miniManifest?.find(entry => entry.id === activeId);
     quitMiniGame();
-    setTimeout(() => startSelectedMiniGame(), 50);
+    if (def && miniExpState.selected !== activeId) selectMiniExpGame(def);
+    startSelectedMiniGame(activeId);
 });
 
-// keyboard shortcuts (P pause / R restart) when MiniExp tab active
+// Do not take P/R from text controls or from a game that handled the keys.
 document.addEventListener('keydown', (e) => {
     if (!tabMiniExp || tabMiniExp.style.display === 'none') return;
+    if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229 ||
+        e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const target = e.target;
+    if (target?.isContentEditable || target?.closest?.('input, textarea, select, [role="textbox"]')) return;
     const key = (e.key || '').toLowerCase();
     if (!isMiniShortcutKeyEnabled(key)) return;
-    if (key === 'p') { e.preventDefault(); if (!miniexpPauseBtn?.disabled) miniexpPauseBtn.click(); }
-    if (key === 'r') { e.preventDefault(); if (!miniexpRestartBtn?.disabled) miniexpRestartBtn.click(); }
+    if (key === 'p' && !miniexpPauseBtn?.disabled) { e.preventDefault(); miniexpPauseBtn.click(); }
+    if (key === 'r' && !miniexpRestartBtn?.disabled) { e.preventDefault(); miniexpRestartBtn.click(); }
 });
 
 function updateMiniExpPauseButtonLabel(paused = __miniPaused) {
@@ -22959,23 +22840,50 @@ function makeGenContext() {
 }
 
 function runAddonGenerator(id) {
-    const def = DungeonGenRegistry.get(id);
-    if (!def) { generateFieldType(); return; }
-    const ctx = makeGenContext();
-    ctx.generatorId = id;
-    ctx.addonId = def.source || null;
-    ctx.fixedMaps = makeFixedMapApi(id, ctx);
-    const bundle = FixedMapRegistry.get(id);
-    let applied = false;
-    const hasAlgorithm = typeof def.algorithm === 'function';
-    if (!hasAlgorithm && bundle) {
-        applied = applyFixedMapLayout(bundle, dungeonLevel, ctx);
-    }
-    if (hasAlgorithm) {
-        const out = def.algorithm(ctx);
-        if (Array.isArray(out)) map = mapState.setMap(out);
-    } else if (!applied && !bundle) {
+    const { width, height } = mapState;
+    try {
+        const def = DungeonGenRegistry.get(id);
+        const fixed = getFixedMapRecord(FixedMapRegistry.get(id), dungeonLevel);
+        if (fixed && typeof def.algorithm === 'function') {
+            reshapeMap(fixed.width, fixed.height);
+        }
+        const ctx = makeGenContext();
+        ctx.generatorId = id;
+        ctx.addonId = def.source || null;
+        ctx.fixedMaps = makeFixedMapApi(id, ctx);
+        let out;
+        if (typeof def.algorithm === 'function') {
+            out = def.algorithm(ctx);
+        } else if (!ctx.fixedMaps.applyCurrent()) {
+            throw new Error('Missing dungeon algorithm or fixed map');
+        }
+
+        // Validate both API forms, including sparse arrays and in-place corruption.
+        // Own the rows before fixing borders (an add-on may reuse or freeze its rows).
+        const grid = out === undefined ? ctx.map : out;
+        if (!Array.isArray(grid) || grid.length !== mapState.height) {
+            throw new TypeError('Invalid dungeon map height');
+        }
+        const checked = [];
+        for (const row of grid) {
+            if (!Array.isArray(row) || row.length !== mapState.width) {
+                throw new TypeError('Invalid dungeon map row');
+            }
+            const copy = [...row];
+            if (copy.some(cell => cell !== 0 && cell !== 1)) {
+                throw new TypeError('Dungeon cells must be 0 or 1');
+            }
+            checked.push(copy);
+        }
+        map = mapState.setMap(checked);
+        return null;
+    } catch (error) {
+        console.warn('Dungeon addon failed, using field:', id, error);
+        // Discard even resized or partially written maps, colors and floor effects.
+        resetGenerationGrid(width, height);
+        lastGeneratedGenType = 'field';
         generateFieldType();
+        return error || new Error('Dungeon addon failed');
     }
 }
 

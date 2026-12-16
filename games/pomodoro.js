@@ -194,6 +194,7 @@
     input.style.border = '1px solid #cbd5f5';
     input.style.fontSize = '14px';
     input.style.width = '100%';
+    input.style.boxSizing = 'border-box';
 
     wrap.appendChild(span);
     wrap.appendChild(input);
@@ -426,7 +427,7 @@
           nextPhase = preview;
         }
       } else {
-        state.totals.currentStreak = 0;
+        // A scheduled break does not interrupt a streak of finished focus sessions.
         if (!skipped){
           if (current === 'short_break'){
             state.totals.shortBreak = (state.totals.shortBreak || 0) + 1;

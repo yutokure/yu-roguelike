@@ -265,7 +265,7 @@
     }
 
     function keyDown(e){
-      if (e.repeat) return;
+      if (!running || e.repeat) return;
       const key = e.key.toLowerCase();
       if ([ 'arrowup','arrowdown','arrowleft','arrowright','w','a','s','d' ].includes(key)){
         e.preventDefault();
@@ -854,12 +854,18 @@
       runInitialized = true;
     }
 
+    let generatingStage = false;
+    let destroyed = false;
+
     function initStage(){
+      if (generatingStage || destroyed) return;
       if (!dungeonApi?.generateStage){
         setStatus('miniexp.games.tosochu.status.dungeonUnavailable', 'ダンジョンAPI利用不可');
         return;
       }
+      generatingStage = true;
       dungeonApi.generateStage({ type: 'mixed', tilesX: 48, tilesY: 36, tileSize: 17 }).then((generated) => {
+        if (destroyed) return;
         stage = generated;
         camera = stage.createCamera({ viewTilesX: CAMERA_TILES_X, viewTilesY: CAMERA_TILES_Y });
         background = dungeonApi.renderStage(stage, { tileSize: stage.tileSize, showGrid: false });
@@ -878,8 +884,8 @@
         setupRun();
         if (pendingStart) startLoop();
       }).catch(() => {
-        setStatus('miniexp.games.tosochu.status.stageGenerationFailed', 'ステージ生成に失敗しました');
-      });
+        if (!destroyed) setStatus('miniexp.games.tosochu.status.stageGenerationFailed', 'ステージ生成に失敗しました');
+      }).finally(() => { generatingStage = false; });
     }
 
     function startLoop(){
@@ -896,17 +902,19 @@
     function stopLoop(){
       if (!running) return;
       running = false;
+      pressed.clear();
       cancelAnimationFrame(raf);
       enableHost();
       setStatus('miniexp.games.tosochu.status.runPaused', '一時停止中');
     }
 
     function start(){
+      if (destroyed || finished) return;
       pendingStart = true;
       if (!stageReady){
         initStage();
       } else {
-        if (!runInitialized || finished) setupRun();
+        if (!runInitialized) setupRun();
         startLoop();
       }
     }
@@ -917,6 +925,8 @@
     }
 
     function destroy(){
+      destroyed = true;
+      stop();
       cancelAnimationFrame(raf);
       enableHost();
       cancelSurrender();
@@ -936,7 +946,7 @@
     function getScore(){ return pendingExp + (finished && remaining <= 0 ? ESCAPE_BONUS : 0); }
 
     function onSurrender(){
-      if (!stageReady || finished || surrenderCountdown) return;
+      if (!running || !stageReady || finished || surrenderCountdown) return;
       if (!playerInSurrenderZone()){
         setStatus('miniexp.games.tosochu.status.surrenderZoneHint', '自首ゾーンに入ってからボタンを押してください');
         return;

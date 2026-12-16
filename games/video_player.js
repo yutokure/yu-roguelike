@@ -866,6 +866,7 @@
     }
 
     function cleanupSource(){
+      resumeSource = null;
       cleanupLocal();
       cleanupYouTube();
       state.currentSource = null;
@@ -1206,15 +1207,24 @@
       }
     });
 
+    let resumeSource = null;
+
     function stop(){
-      cleanupSource();
-      clearMessage();
+      if (state.currentSource === 'local' && !videoElement.paused && !videoElement.ended){
+        resumeSource = 'local';
+        videoElement.pause();
+      } else if (state.currentSource === 'youtube' && window.YT?.PlayerState &&
+          state.youtubePlayer?.getPlayerState?.() === window.YT.PlayerState.PLAYING){
+        resumeSource = 'youtube';
+        state.youtubePlayer.pauseVideo?.();
+      }
+      stopYouTubeProgressTimer();
     }
 
     function destroy(){
       if (state.destroyed) return;
       state.destroyed = true;
-      stop();
+      cleanupSource();
       if (wrapper.parentElement){
         wrapper.parentElement.removeChild(wrapper);
       }
@@ -1225,7 +1235,13 @@
     }
 
     function start(){
-      setStatus('.status.noSource', 'ソース未選択。');
+      const source = resumeSource;
+      resumeSource = null;
+      if (source === 'local' && state.currentSource === source){
+        videoElement.play().catch(() => {});
+      } else if (source === 'youtube' && state.currentSource === source){
+        state.youtubePlayer?.playVideo?.();
+      }
       updateXpDisplay();
     }
 

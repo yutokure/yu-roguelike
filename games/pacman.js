@@ -110,7 +110,7 @@
       const nx = pac.x + pac.dir.x * s; const ny = pac.y + pac.dir.y * s;
       if (!blocked(nx, ny, {x:0,y:0})) { pac.x=wrapX(nx); pac.y=ny; }
       // pellet check
-      const tx = Math.floor(pac.x), ty = Math.floor(pac.y); const key=`${tx},${ty}`; if (pellets.has(key)){ pellets.delete(key); eaten++; awardXp(0.5, { type:'pellet' }); if (pellets.size===0){ awardXp(100, { type:'clear' }); finishGame(); } }
+      const tx = Math.floor(pac.x), ty = Math.floor(pac.y); const key=`${tx},${ty}`; if (pellets.has(key)){ pellets.delete(key); eaten++; awardXp(0.5, { type:'pellet' }); if (pellets.size===0){ awardXp(100, { type:'clear' }); finishGame(); return; } }
       // ghosts movement: chase or random at intersections
       ghosts.forEach(g=>{
         const sp = g.speed * dt; const choices = dirs().filter(d=>!isWall(Math.floor(g.x + d.x*0.51), Math.floor(g.y + d.y*0.51)));
@@ -139,9 +139,15 @@
       running = false;
     }
 
-    function onKey(e){ if(e.code.startsWith('Arrow')){ e.preventDefault(); const m = {ArrowLeft:{x:-1,y:0},ArrowRight:{x:1,y:0},ArrowUp:{x:0,y:-1},ArrowDown:{x:0,y:1}}[e.code]; pac.next=m; } if((e.key==='r'||e.key==='R') && !running){ restart(); } }
+    function onKey(e){
+      if (e.defaultPrevented) return;
+      if (ended && e.code === 'KeyR'){ restart(); return; }
+      if (!running) return;
+      const dir = {ArrowLeft:{x:-1,y:0},ArrowRight:{x:1,y:0},ArrowUp:{x:0,y:-1},ArrowDown:{x:0,y:1}}[e.code];
+      if (dir){ e.preventDefault(); pac.next=dir; }
+    }
     function loop(t){ const now=t*0.001; const dt=Math.min(0.033, now-(last||now)); last=now; if(running){ step(dt); draw(); raf=requestAnimationFrame(loop);} }
-    function start(){ if(running) return; running=true; disableHostRestart(); raf=requestAnimationFrame(loop); }
+    function start(){ if(running || ended) return; running=true; last=0; disableHostRestart(); raf=requestAnimationFrame(loop); }
     function stop(opts = {}){ if(!running) return; running=false; cancelAnimationFrame(raf); if(!opts.keepShortcutsDisabled){ enableHostRestart(); } }
     function destroy(){ try{ stop(); canvas.remove(); document.removeEventListener('keydown', onKey); detachLocale && detachLocale(); }catch{} }
     function restart(){ stop({ keepShortcutsDisabled: true }); // rebuild pellets

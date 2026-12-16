@@ -7,6 +7,7 @@
     .logic-circuit-subtitle { font-size:14px; color:#475569; }
     .logic-circuit-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
     .logic-chip { display:inline-flex; align-items:center; gap:6px; padding:6px 12px; border-radius:999px; background:rgba(59,130,246,0.12); border:1px solid rgba(59,130,246,0.4); color:#1d4ed8; font-weight:600; font-size:13px; }
+    .logic-chip[hidden] { display:none; }
     .logic-chip.high { background:rgba(34,197,94,0.15); border-color:rgba(34,197,94,0.45); color:#166534; }
     .logic-chip.low { background:rgba(248,113,113,0.18); border-color:rgba(248,113,113,0.4); color:#7f1d1d; }
     .logic-chip.neutral { background:rgba(148,163,184,0.25); border-color:rgba(148,163,184,0.4); color:#1f2937; }
@@ -849,6 +850,7 @@
         pendingConnection: null,
         sessionXp: 0,
         evaluationScheduled: false,
+        unresolvedFeedback: false,
         activeToolId: null,
         rafId: null,
         lastTick: performance.now(),
@@ -880,6 +882,10 @@
       xpChip.className = 'logic-chip';
       const timeChip = document.createElement('div');
       timeChip.className = 'logic-chip neutral';
+      const feedbackWarning = document.createElement('span');
+      feedbackWarning.className = 'logic-chip low';
+      feedbackWarning.setAttribute('role', 'status');
+      feedbackWarning.hidden = true;
 
       const clearButton = document.createElement('button');
       clearButton.className = 'logic-mini-button';
@@ -945,6 +951,7 @@
 
       headerActions.appendChild(xpChip);
       headerActions.appendChild(timeChip);
+      headerActions.appendChild(feedbackWarning);
       headerActions.appendChild(runButton);
       headerActions.appendChild(stepButton);
       headerActions.appendChild(stepControl);
@@ -1114,7 +1121,12 @@
         runButton.textContent = state.isRunning ? currentLabels.controls.runStop : currentLabels.controls.runStart;
         stepButton.disabled = state.isRunning;
         stepButton.textContent = currentLabels.controls.step;
-        stepInput.value = String(state.stepDuration);
+        if (document.activeElement !== stepInput) stepInput.value = String(state.stepDuration);
+      }
+
+      function updateFeedbackWarning(){
+        feedbackWarning.hidden = !state.unresolvedFeedback;
+        feedbackWarning.textContent = text('.controls.unstableFeedback', 'フィードバック回路が安定していません。');
       }
 
       function applyLocalization(force = false){
@@ -1135,6 +1147,7 @@
         refreshXpChip();
         refreshTimeChip();
         updateSimulationControls();
+        updateFeedbackWarning();
         for (const component of state.components) {
           const nextDef = currentLibrary.find(item => item.id === component.type) || component.def;
           component.def = nextDef;
@@ -1631,45 +1644,75 @@
       function evaluateCircuit(){
         const outputs = new Map();
         const lastInputsMap = new Map();
+        const incoming = new Map();
+        const dependents = new Map();
+        const unresolved = new Map();
         for (const component of state.components) {
-          outputs.set(component.id, component.cachedOutputs ? [...component.cachedOutputs] : new Array(component.def.outputs || 0).fill(false));
+          outputs.set(component.id, component.cachedOutputs || []);
+          incoming.set(component.id, []);
+          dependents.set(component.id, []);
         }
-        const maxIterations = 16;
-        for (let iteration = 0; iteration < maxIterations; iteration++) {
-          let changed = false;
-          for (const component of state.components) {
-            const def = component.def;
-            const inputValues = new Array(def.inputs || 0).fill(false);
-            for (const wire of state.wires) {
-              if (wire.to.componentId !== component.id) continue;
-              const sourceOutputs = outputs.get(wire.from.componentId) || [];
-              const value = Boolean(sourceOutputs[wire.from.portIndex] || false);
-              if (value) {
-                inputValues[wire.to.portIndex] = true;
-              }
+        for (const wire of state.wires) {
+          const from = dependents.get(wire.from.componentId);
+          const to = incoming.get(wire.to.componentId);
+          if (!from || !to) continue;
+          from.push(wire.to.componentId);
+          to.push(wire);
+        }
+
+        function evaluateComponent(component){
+          const def = component.def;
+          const inputValues = new Array(def.inputs || 0).fill(false);
+          for (const wire of incoming.get(component.id)) {
+            if (outputs.get(wire.from.componentId)[wire.from.portIndex]) {
+              inputValues[wire.to.portIndex] = true;
             }
-            let computed;
-            try {
-              computed = def.compute ? def.compute(component, inputValues.slice()) : [];
-            } catch {
-              computed = new Array(def.outputs || 0).fill(false);
-            }
-            if (!Array.isArray(computed)) {
-              computed = [Boolean(computed)];
-            }
-            const prev = outputs.get(component.id) || [];
-            const normalized = computed.map(Boolean);
-            if (normalized.length < (def.outputs || 0)) {
-              while (normalized.length < (def.outputs || 0)) normalized.push(false);
-            }
-            if (!arrayEquals(prev, normalized)) {
-              outputs.set(component.id, normalized);
-              changed = true;
-            }
-            lastInputsMap.set(component.id, inputValues);
           }
+          let computed;
+          try {
+            computed = def.compute ? def.compute(component, inputValues.slice()) : [];
+          } catch {
+            computed = new Array(def.outputs || 0).fill(false);
+          }
+          if (!Array.isArray(computed)) computed = [Boolean(computed)];
+          const normalized = computed.map(Boolean);
+          while (normalized.length < (def.outputs || 0)) normalized.push(false);
+          lastInputsMap.set(component.id, inputValues);
+          const changed = !arrayEquals(outputs.get(component.id), normalized);
+          outputs.set(component.id, normalized);
+          return changed;
+        }
+
+        // Evaluate the acyclic portion in dependency order, not placement order.
+        const ready = [];
+        for (const component of state.components) {
+          const count = incoming.get(component.id).length;
+          unresolved.set(component.id, count);
+          if (!count) ready.push(component);
+        }
+        for (let i = 0; i < ready.length; i++) {
+          const component = ready[i];
+          evaluateComponent(component);
+          unresolved.delete(component.id);
+          for (const target of dependents.get(component.id)) {
+            const count = unresolved.get(target) - 1;
+            unresolved.set(target, count);
+            if (!count) ready.push(state.componentEls.get(target));
+          }
+        }
+
+        // Retain bounded settling for feedback, including its downstream gates.
+        const feedback = state.components.filter(component => unresolved.has(component.id));
+        state.unresolvedFeedback = false;
+        for (let iteration = 0; feedback.length && iteration < 16; iteration++) {
+          let changed = false;
+          for (const component of feedback) {
+            if (evaluateComponent(component)) changed = true;
+          }
+          state.unresolvedFeedback = changed;
           if (!changed) break;
         }
+        updateFeedbackWarning();
 
         for (const component of state.components) {
           component.cachedOutputs = outputs.get(component.id) || new Array(component.def.outputs || 0).fill(false);
@@ -1791,6 +1834,8 @@
       }
 
       function handleKeyDown(event){
+        if (event.defaultPrevented || event.isComposing || event.target?.isContentEditable ||
+            event.target?.closest?.('input, textarea, select')) return;
         if (event.key === 'Escape') {
           setActiveTool(null);
           clearPendingConnection();

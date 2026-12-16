@@ -15,7 +15,7 @@
     let detachLocale = localization && typeof localization.onChange === 'function'
       ? localization.onChange(() => {
           try { updateLocaleTexts(); } catch {}
-          try { draw(); } catch {}
+          try { if (board) draw(); if (ended) updateResultText(); } catch {}
         })
       : null;
     const panel = document.createElement('div'); panel.className='g2048-panel';
@@ -37,7 +37,11 @@
     form.appendChild(btn);
     panel.appendChild(form); root.appendChild(panel);
 
-    let N = 4; let board=null; let moved=false; let running=false; let ended=false; let maxTile=2; let awarded2048=false;
+    const status=document.createElement('p');
+    status.setAttribute('role', 'status');
+    panel.appendChild(status);
+
+    let N = 4; let board=null; let running=false; let ended=false; let maxTile=2; let awarded2048=false;
     const canvas=document.createElement('canvas'); canvas.style.display='none'; panel.appendChild(canvas); const ctx=canvas.getContext('2d');
 
     function disableHostRestart(){
@@ -48,9 +52,9 @@
       shortcuts?.enableKey('r');
     }
 
-    function init(n){ N=n; awarded2048=false; maxTile=2; board=Array.from({length:N},()=>Array(N).fill(0)); addRand(); addRand(); resize(); draw(); document.addEventListener('keydown', onKey, { passive:false }); running=true; ended=false; disableHostRestart(); }
+    function init(n){ N=n; awarded2048=false; maxTile=2; board=Array.from({length:N},()=>Array(N).fill(0)); addRand(); addRand(); resize(); draw(); ended=false; status.textContent=''; start(); }
     function resize(){ const W = Math.min(520, root.clientWidth||520); const H=W; canvas.width=W; canvas.height=H; canvas.style.display='block'; }
-    function addRand(){ const empt=[]; for(let y=0;y<N;y++) for(let x=0;x<N;x++) if(board[y][x]===0) empt.push([x,y]); if(!empt.length) return; const [x,y]=empt[(Math.random()*empt.length)|0]; board[y][x] = Math.random()<0.9?2:4; }
+    function addRand(){ const empt=[]; for(let y=0;y<N;y++) for(let x=0;x<N;x++) if(board[y][x]===0) empt.push([x,y]); if(!empt.length) return; const [x,y]=empt[(Math.random()*empt.length)|0]; board[y][x] = Math.random()<0.9?2:4; maxTile=Math.max(maxTile,board[y][x]); }
     function draw(){ const W=canvas.width, H=canvas.height; const s=W/(N+1); const pad=s/(N>8?10:6); const cell=s; ctx.fillStyle='#0b1020'; ctx.fillRect(0,0,W,H); ctx.font=`${Math.max(10, Math.floor(cell*0.35))}px system-ui,sans-serif`; ctx.textAlign='center'; ctx.textBaseline='middle';
       for(let y=0;y<N;y++) for(let x=0;x<N;x++){ const v=board[y][x]; const px = pad + x*(cell) + cell/2; const py = pad + y*(cell) + cell/2; ctx.fillStyle=v?tileColor(v):'#111827'; ctx.fillRect(px-cell/2+1, py-cell/2+1, cell-2, cell-2); if(v){ ctx.fillStyle=v>=8?'#f8fafc':'#e5e7eb'; ctx.fillText(String(v), px, py); } }
     }
@@ -75,12 +79,11 @@
     }
     function hasMoves(){ for(let y=0;y<N;y++) for(let x=0;x<N;x++){ if(board[y][x]===0) return true; const v=board[y][x]; if(x+1<N && board[y][x+1]===v) return true; if(y+1<N && board[y+1][x]===v) return true; } return false; }
 
-    function onKey(e){ if(!running) return; const map={ArrowLeft:0,ArrowUp:1,ArrowRight:2,ArrowDown:3}; if(map[e.code]!==undefined){ e.preventDefault(); const ch=move(map[e.code]);
+    function onKey(e){ if(e.defaultPrevented || !running) return; const map={ArrowLeft:0,ArrowUp:1,ArrowRight:2,ArrowDown:3}; if(map[e.code]!==undefined){ e.preventDefault(); const ch=move(map[e.code]);
         // 2048到達による即終了時は乱数タイル追加をスキップ
         if(!running){ draw(); return; }
         if(ch){ addRand(); draw(); if(!hasMoves()){ finishGame(); } }
       }
-      if((e.key==='r'||e.key==='R') && !running){ restart(); }
     }
 
     function updateLocaleTexts(){
@@ -97,19 +100,39 @@
     function finishGame(){
       if (!ended){
         ended = true;
+        updateResultText();
         enableHostRestart();
       }
       running = false;
     }
 
-    function start(){ /* waits for setup */ }
-    function stop(opts = {}){ running=false; document.removeEventListener('keydown', onKey); if (!opts.keepShortcutsDisabled){ enableHostRestart(); } }
+    function updateResultText(){
+      const ja = document.documentElement.lang?.startsWith('ja');
+      const outcome = awarded2048
+        ? text('result.clear', ja ? '2048達成！' : '2048 reached!')
+        : text('result.noMoves', ja ? '動かせるタイルがありません。' : 'No moves left.');
+      const hint = text('result.restartHint', ja ? 'Rでリスタート' : 'Press R to restart');
+      status.textContent = outcome + ' ' + hint;
+    }
+
+    function start(){
+      panel.inert = false;
+      if (!board || ended || running) return;
+      running = true;
+      disableHostRestart();
+      document.addEventListener('keydown', onKey, { passive:false });
+    }
+    function stop(opts = {}){
+      panel.inert = true;
+      running = false;
+      document.removeEventListener('keydown', onKey);
+      if (!opts.keepShortcutsDisabled) enableHostRestart();
+    }
     function destroy(){
       try{ stop(); }catch{}
       try{ if(detachLocale){ detachLocale(); detachLocale=null; } }catch{}
       try{ panel.remove(); }catch{}
     }
-    function restart(){ stop(); form.style.display='block'; canvas.style.display='none'; awarded2048=false; maxTile=2; }
     function getScore(){ return maxTile; }
 
     return { start, stop, destroy, getScore };

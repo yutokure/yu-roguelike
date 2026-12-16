@@ -224,6 +224,7 @@
     function stop(){
       if(running){
         running=false;
+        keys.left = keys.right = false;
         cancelAnimationFrame(rafId);
         rafId=0;
         window.removeEventListener('keydown',keyDown);

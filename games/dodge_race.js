@@ -100,16 +100,18 @@
         acc += dt*1000;
         while(true){
           const tickMs = turboActive ? cfg.tickMs / turboMultiplier : cfg.tickMs;
-          if (acc < tickMs) break;
+          if (!running || acc < tickMs) break;
           acc -= tickMs;
           tick(tickMs);
         }
         draw();
-        raf=requestAnimationFrame(loop);
+        if(running) raf=requestAnimationFrame(loop);
       }
     }
-    function start(){ if(running) return; running=true; ended=false; last=0; acc=0; raf=requestAnimationFrame(loop); }
-    function stop(){ if(!running) return; running=false; cancelAnimationFrame(raf); }
+    let hostPaused = false;
+
+    function start(){ hostPaused=false; if(running || ended) return; running=true; last=0; raf=requestAnimationFrame(loop); }
+    function stop(){ hostPaused=true; running=false; turboActive=false; cancelAnimationFrame(raf); }
     function destroy(){
       try{
         stop();
@@ -122,15 +124,19 @@
     function getScore(){ return ticks; }
 
     function onKeyDown(e){
+      if (hostPaused) return;
+      if(e.defaultPrevented || (!running && !ended)) return;
       const k=e.key;
+      if(ended){
+        if(k==='r'||k==='R'){ e.preventDefault(); reset(); start(); }
+        return;
+      }
       if(k==='ArrowLeft'||k==='a'||k==='A'){
         e.preventDefault();
         player.lane=Math.max(0, player.lane-1);
       } else if(k==='ArrowRight'||k==='d'||k==='D'){
         e.preventDefault();
         player.lane=Math.min(COLS-1, player.lane+1);
-      } else if((k==='r'||k==='R')&&ended){
-        e.preventDefault(); reset(); start();
       } else if(k===' '||k==='Space'||e.code==='Space'){
         e.preventDefault();
         turboActive=true;

@@ -989,9 +989,8 @@
                 "title": "单位转换预设",
                 "insert": "插入"
               },
-              "worksheet": {
-                "title": "工作表"
-              },
+              "worksheet": { "title": "工作表", "expression": "计算表达式", "help": "使用说明（英文）" },
+              "fields": { "graphExpression": "函数表达式 f(x)", "graphMin": "图像的 x 最小值", "graphMax": "图像的 x 最大值", "graphCanvas": "函数 f(x) 的图像" },
               "inputMode": {
                 "classic": "功能符号",
                 "pretty": "数学符号"
@@ -1014,14 +1013,15 @@
                 "empty": "(无变量 已定义）"
               },
               "angle": {
+                "label": "角度单位",
                 "radians": "弧度",
                 "degrees": "度"
               }
             },
             "placeholders": {
               "worksheet": {
-                "classic": "输入表达式或命令（例如，integra(sin(x), x)，solveEq(sin(x)=0.5, x, 1)， solveSystem([\"x+y=3\",\"x-y=1\"],[\"x\",\"y\"]))",
-                "pretty": "示例：√(2) + 1/3、2π、(x+1)/(x−1)（使用数学符号）"
+                "classic": "例如：1/3 + 1/6 或 sqrt(9)",
+                "pretty": "例如：√(9) + 1/3 或 2π"
               },
               "preview": {
                 "expression": "（输入的表达式将在此处可视化）"
@@ -1050,7 +1050,7 @@
               "enterGraphExpression": "输入要绘制的表达式。",
               "ready": "数学实验室已准备就绪。",
               "engineInitialized": "数学 引擎初始化。",
-              "loadFailed": "无法加载数学引擎。检查您的互联网连接。"
+              "loadFailed": "无法加载数学引擎。请重新加载页面。"
             },
             "results": {
               "title": "结果",
@@ -1067,6 +1067,10 @@
               "plot": "绘图",
               "range": "范围(xmin,xmax)",
               "info": "轴自动缩放。带单位、向量/矩阵和复虚部的值被省略。",
+              "emptyExpression": "请输入要绘制的表达式。",
+              "mutationUnsupported": "绘图表达式不能包含赋值或函数定义。",
+              "evaluationDetail": "第一个计算错误：{message}",
+              "unrepresentableRange": "范围过宽或过窄，无法可靠地取样。",
               "parseFailed": "解析表达式失败：{message}",
               "invalidRange": "范围必须是有限的，xmin < xmax。",
               "noPoints": "没有可绘制点{detail}。",
@@ -1074,6 +1078,9 @@
               "summary": "绘制点：{count} / {total}",
               "summaryExtra": "/排除{items}",
               "reasons": {
+                "nonNumeric": "非数值：{count}",
+                "nonFinite": "非有限值：{count}",
+                "evaluation": "计算错误：{count}",
                 "units": "单位：{count}",
                 "composite": "矢量/矩阵：{count}",
                 "complex": "复数：{count}"

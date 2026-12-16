@@ -145,7 +145,7 @@
     }
 
     function dropFruit(){
-      if (!preview || dropCooldown > 0 || ended) return;
+      if (!running || !preview || dropCooldown > 0 || ended) return;
       const level = preview.level;
       const radius = preview.radius;
       const x = clampXForLevel(level, pointer.target);
@@ -174,6 +174,7 @@
     }
 
     function onPointerMove(e){
+      if (!running) return;
       const rect = canvas.getBoundingClientRect();
       const scaleX = canvas.width / rect.width;
       const px = (e.clientX - rect.left) * scaleX;
@@ -193,6 +194,7 @@
     }
 
     function onKeyDown(e){
+      if (e.defaultPrevented) return;
       if (e.key === 'r' || e.key === 'R'){
         if (ended){
           e.preventDefault();
@@ -201,6 +203,7 @@
         }
         return;
       }
+      if (!running) return;
       const key = e.key;
       if (key === 'ArrowLeft' || key === 'a' || key === 'A'){
         e.preventDefault();
@@ -249,25 +252,24 @@
         fruit.vy *= 0.998;
       }
 
+      const contacts = [];
       for (let i = 0; i < fruits.length; i++){
         const a = fruits[i];
         for (let j = i + 1; j < fruits.length; j++){
           const b = fruits[j];
           const dx = b.x - a.x;
           const dy = b.y - a.y;
-          let distSq = dx * dx + dy * dy;
+          const distSq = dx * dx + dy * dy;
           const minDist = a.radius + b.radius;
-          if (distSq === 0){
-            const jitter = 0.5;
-            a.x -= jitter;
-            b.x += jitter;
-            distSq = jitter * jitter;
+          if (distSq <= minDist * minDist && a.ready && b.ready &&
+              a.level === b.level && a.level < FRUITS.length - 1){
+            contacts.push({ i, j, distSq });
           }
           if (distSq >= minDist * minDist) continue;
           const dist = Math.sqrt(distSq);
           const overlap = minDist - dist;
-          const nx = dx / dist;
-          const ny = dy / dist;
+          const nx = dist > 0 ? dx / dist : 1;
+          const ny = dist > 0 ? dy / dist : 0;
           const totalMass = a.mass + b.mass;
           const pushA = overlap * (b.mass / totalMass);
           const pushB = overlap * (a.mass / totalMass);
@@ -288,25 +290,10 @@
           }
         }
       }
+      return contacts;
     }
 
-    function handleMerges(){
-      const candidates = [];
-      for (let i = 0; i < fruits.length; i++){
-        const a = fruits[i];
-        if (!a.ready || a.level >= FRUITS.length - 1) continue;
-        for (let j = i + 1; j < fruits.length; j++){
-          const b = fruits[j];
-          if (!b.ready || a.level !== b.level || b.level >= FRUITS.length - 1) continue;
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const distSq = dx * dx + dy * dy;
-          const minDist = a.radius + b.radius;
-          if (distSq <= (minDist * minDist) * 0.64){
-            candidates.push({ i, j, distSq });
-          }
-        }
-      }
+    function handleMerges(candidates){
       if (!candidates.length) return;
       candidates.sort((a, b) => a.distSq - b.distSq);
       const merged = new Set();
@@ -394,8 +381,7 @@
         preview.x = pointer.x;
         preview.y = BOARD.top - radius - 16 + Math.sin(elapsed * 4) * 2;
       }
-      physicsStep(dt);
-      handleMerges();
+      handleMerges(physicsStep(dt));
       updateFloating(dt);
       updateMergeFx(dt);
       checkGameOver();
@@ -586,9 +572,8 @@
     }
 
     function start(){
-      if (running) return;
+      if (running || ended) return;
       running = true;
-      ended = false;
       disableHostRestart();
       lastTime = 0;
       raf = requestAnimationFrame(loop);

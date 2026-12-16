@@ -314,7 +314,7 @@
 
     function setStatus(mode, data){
       if (mode === 'intro'){
-        statusBar.textContent = text('.status.intro', () => `同じ色のボールを1本の試験管にまとめよう。容量は${config.capacity}個。空の試験管を使って並べ替えてね。`);
+        statusBar.textContent = text('.status.intro', () => `同じ色のボールを1本の試験管にまとめよう。容量は${config.capacity}個。空の試験管を使って並べ替えてね。`, { capacity: config.capacity });
         statusBar.style.color = '#e2e8f0';
       } else if (mode === 'clear'){
         const xpText = formatNumber(data.xp ?? config.clearXp, { maximumFractionDigits: 2 });
@@ -489,6 +489,7 @@
         difficulty,
         capacity: config.capacity,
         colors: config.colors,
+        key: resetKey,
         resetKey,
       });
       resetBtn.textContent = text('.controls.reset', () => `リセット (${resetKey})`, { key: resetKey, keyLabel: resetKey });
@@ -550,7 +551,7 @@
     root.appendChild(wrapper);
     resetGame();
 
-    return { start, stop, destroy, getScore };
+    return { start, stop, destroy, getScore, getRecordScore: () => solveCount || undefined };
   }
 
   window.registerMiniGame({

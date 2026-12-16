@@ -341,6 +341,7 @@
 
     const frame = document.createElement('div');
     frame.style.width = 'min(960px, 96%)';
+    frame.style.minWidth = 'min-content';
     frame.style.height = 'min(620px, 96%)';
     frame.style.display = 'grid';
     frame.style.gridTemplateColumns = 'minmax(320px, 1.1fr) minmax(320px, 1fr)';
@@ -801,8 +802,8 @@
       slider.max = '12';
       slider.step = '0.5';
       slider.value = String(initValue);
-      slider.style.writingMode = 'bt-lr';
-      slider.style.transform = 'rotate(-90deg)';
+      slider.style.writingMode = 'vertical-lr';
+      slider.style.direction = 'rtl';
       slider.style.height = '140px';
       slider.style.width = '36px';
       slider.style.accentColor = '#38bdf8';

@@ -820,6 +820,7 @@
           btn.type = 'button';
           btn.textContent = btnDef.label;
           Object.assign(btn.style, {
+            overflowWrap: 'anywhere',
             padding: '11px 8px',
             borderRadius: '10px',
             border: '1px solid rgba(148,163,184,0.24)',

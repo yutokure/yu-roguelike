@@ -15901,7 +15901,8 @@
             "exportError": "Export failed. Check the console log.",
             "importReading": "Loading {fileName}…",
             "importSuccess": "Full import completed.",
-            "importError": "Import failed. Verify the file format."
+            "importError": "Choose a full backup (fullstate-…json). For save.json, use Import in the dungeon toolbar.",
+            "partialImport": "Game restored, but the following tools could not be restored. Check the backup: {tools}"
           },
           "messages": {
             "importComplete": "Imported state data."
@@ -17873,7 +17874,15 @@
           "noSpElixir": "You don't have an SP Elixir."
         },
         "data": {
-          "imported": "Data imported."
+          "imported": "Data imported.",
+          "importError": "Choose a game save (save.json). For full backups, use Tools → State Manager → Full Import.",
+          "storageUnavailable": "Browser storage is unavailable. Autosave is off. Export your progress, allow site data, then reload the page.",
+          "unreadable": "Unable to load your save. Autosave is off to protect the original. Import a backup to restore your progress.",
+          "replaceUnreadable": "Replace the unreadable save with this backup?",
+          "cancelled": "Restore cancelled. The original save was not overwritten.",
+          "writeFailed": "Unable to save. Export your progress and check available space and browser storage permissions.",
+          "conflict": "The save changed outside this tab. It was not overwritten. Export any progress you want to keep from this tab, then reload.",
+          "busy": "Exit the sandbox, god mode or mini-game before importing."
         },
         "blockdim": {
           "selectionIncomplete": "Block selection is incomplete."

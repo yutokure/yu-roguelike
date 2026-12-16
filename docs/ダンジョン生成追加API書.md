@@ -172,7 +172,10 @@ interface GenContext {
   aStar(start:{x:number,y:number}, goal:{x:number,y:number}, opts?:AStarOpts): {x:number,y:number}[];
   setFloorColor(x:number,y:number,color:string): void; // 床カラー（CSSカラー文字列）
   setWallColor(x:number,y:number,color:string): void;  // 壁カラー（CSSカラー文字列）
-  setFloorType(x:number,y:number,type:'normal'|'ice'|'poison'|'bomb'): void; // 床の特性
+  setFloorType(x:number, y:number,
+    type:'normal'|'ice'|'poison'|'bomb'|'one-way'|'vertical'|'horizontal'|'conveyor',
+    options?:{ direction?:'up'|'down'|'left'|'right' }): void;
+  setFloorDirection(x:number,y:number,direction:'up'|'down'|'left'|'right'): void;
   clearTileMeta(x:number,y:number): void; // カラー/特性の初期化
   getTileMeta(x:number,y:number): { floorColor?:string; wallColor?:string; floorType?:string } | null;
   structures: {
@@ -194,7 +197,10 @@ interface GenContext {
 ```
 
 - `floorType` の意味
-  - `'normal'` : 従来の床
+- `'normal'` : 従来の床
+- `'one-way'` : 矢印と同じ向きにだけ進入・退出できる。例：`ctx.setFloorType(x, y, 'one-way', { direction: 'right' })`
+- `'vertical'` / `'horizontal'` : 進入・退出を縦方向／横方向に制限する。
+- `'conveyor'` : 指定方向に自動移動する。例：`ctx.setFloorType(x, y, 'conveyor', { direction: 'up' })`
 - `'ice'`    : プレイヤーが進入すると同じ方向に滑走し、非氷床か障害物で停止（推奨レベルがプレイヤーより5以上低い場合は滑走しない）
 - `'poison'` : 通過するたびにプレイヤーが最大HPの10%を基準に、推奨レベルとの差1ごとに1.5倍ずつ増える割合（最低1）でダメージ。推奨レベルがプレイヤーより5以上低い場合はダメージ0
 - `'bomb'`   : 侵入時に爆発し、推奨レベルとの差に応じてプレイヤーの最大HPに割合ダメージ（推奨≧プレイヤーで100%、差1で80%、差2で50%、差3で25%、差4で10%、差5以上で0%）。爆発後は通常床に戻る
@@ -402,19 +408,12 @@ if (DungeonGenRegistry.has(genType)) {
   - Normal: `g.mixin?.normalMixed>0` のタイプをプールに加える
   - BlockDim: `spec.typePool` が空/未指定の場合のみ `g.mixin?.blockDimMixed>0` をプールに加える（`typePool` 指定時はそれを優先）
 
-### 7.3 生成コンテキストの提供
-```js
-function runAddonGenerator(id){
-  const g = DungeonGenRegistry.get(id);
-  const ctx = makeGenContext(); // map/random/inBounds/set/get/ensureConnectivity/aStar/carvePath を束ねる
-  // map は既定で全壁(1)初期化済み
-  const out = g.algorithm(ctx);
-  if (Array.isArray(out)) map = out; // 返却型にも対応
-  // 外周は常に壁
-  fixBorders();
-  ensureMinimumFloors(10);
-}
-```
+### 7.3 生成結果の契約
+
+- `algorithm(ctx)` は同期処理です。初期状態が全壁の `ctx.map` に書き込んで戻り値を省略するか、完成した二次元配列を返します。どちらも **`ctx.height` 行 × `ctx.width` 列、各セルは数値の `0`（床）または `1`（壁）** としてください。行やセルの抜けは認めません。
+- 固定マップは外周込みで幅・高さともに 5 以上です。`ctx.fixedMaps.apply(...)` で寸法が変わった場合は、適用後の `ctx.width`、`ctx.height` を参照してください。ボス階は外周を残し、各辺最大 10 マスの部屋に置き換わります。
+- ホストは外周を壁に固定します。内側の床が 10 マス（内側全体がそれ未満なら全マス）に満たない場合に限り、中央に床を補い、既存の床と接続します。
+- 通常／BlockDim では出発地点から床の方向制限・氷・コンベヤーを考慮して到達できるマスに階段を予約してから、敵や宝箱などを配置します。どこからも一歩も動けない場合は隣接する 2 マスを通れるように補正します。戦闘やダメージ床を生き延びられること、全区画を往復できることまでは保証しません。
 
 ---
 
@@ -427,8 +426,8 @@ function runAddonGenerator(id){
 ---
 
 ## 9. エラーハンドリング/ガード
-- 例外はアドオン内で握るのが望ましいが、ホスト側でも try/catch で保護。
-- `algorithm()` 実行後に床タイル数が閾値未満なら `ensureMinimumFloors()` を適用（既存と同等）。
+- 生成中の例外や不正なマップはコンソールに警告を出します。ホストは途中の地形・配色・床効果を破棄し、生成前の寸法でフィールド型を生成します。その階の表示と暗闇・毒霧・ノイズ判定は実際の生成タイプを使います。
+- BlockDim の生成テストでは、代替マップで遊べる場合も元のジェネレータを失敗として報告します。
 - 重複IDは `console.warn` を出しつつ上書き。
 - 互換性: `api` が将来増えた場合は `api` を比較して警告（例: `api.startsWith('1')` 以外はウォーニング）。
 

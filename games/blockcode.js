@@ -548,7 +548,7 @@
       .bc-block.dragging { opacity: 0.45; }
       .bc-block-header { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 4px; }
       .bc-block-controls { margin-left: auto; display: flex; gap: 6px; }
-      .bc-block-controls button { border: none; background: rgba(15,23,42,0.2); color: inherit; border-radius: 6px; width: 20px; height: 20px; cursor: pointer; font-size: 11px; }
+      .bc-block-controls button { padding: 0; border: none; background: rgba(15,23,42,0.2); color: inherit; border-radius: 6px; width: 20px; height: 20px; cursor: pointer; font-size: 11px; }
       .bc-block-body { font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
       .bc-input { border: none; border-radius: 6px; padding: 3px 6px; font-size: 12px; min-width: 48px; }
       .bc-input[type="number"] { width: 64px; }

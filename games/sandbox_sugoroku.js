@@ -25,10 +25,10 @@
       .sandbox-sugoroku-header h2{margin:0;font-size:22px;font-weight:600;}
       .sandbox-sugoroku-header p{margin:0;color:rgba(226,232,240,0.82);font-size:14px;}
       .sandbox-sugoroku-panels{display:grid;grid-template-columns:1fr;gap:18px;}
-      @media(min-width:1080px){.sandbox-sugoroku-panels{grid-template-columns:minmax(360px,1fr) 320px;}}
-      .sandbox-sugoroku-board{position:relative;width:100%;max-width:${BOARD_WIDTH}px;height:${BOARD_HEIGHT}px;background:radial-gradient(circle at 20% 20%,rgba(56,189,248,0.2),transparent 60%),#0f172a;border-radius:22px;border:1px solid rgba(148,163,184,0.3);box-shadow:inset 0 0 24px rgba(2,6,23,0.9);overflow:hidden;margin:0 auto;}
+      @media(min-width:1080px){.sandbox-sugoroku-panels{grid-template-columns:minmax(min-content,1fr) 320px;}}
+      .sandbox-sugoroku-board{position:relative;width:${BOARD_WIDTH}px;height:${BOARD_HEIGHT}px;background:radial-gradient(circle at 20% 20%,rgba(56,189,248,0.2),transparent 60%),#0f172a;border-radius:22px;border:1px solid rgba(148,163,184,0.3);box-shadow:inset 0 0 24px rgba(2,6,23,0.9);overflow:hidden;margin:0 auto;}
       .sandbox-sugoroku-board svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
-      .sandbox-sugoroku-node{position:absolute;transform:translate(-50%,-50%);width:90px;padding:8px 10px;border-radius:14px;border:2px solid rgba(148,163,184,0.4);background:rgba(15,23,42,0.85);color:#f8fafc;text-align:left;cursor:pointer;transition:transform 0.15s ease,box-shadow 0.2s ease,border-color 0.2s ease;}
+      .sandbox-sugoroku-node{position:absolute;translate:-50% -50%;width:90px;padding:8px 10px;border-radius:14px;border:2px solid rgba(148,163,184,0.4);background:rgba(15,23,42,0.85);color:#f8fafc;text-align:left;cursor:pointer;transition:transform 0.15s ease,box-shadow 0.2s ease,border-color 0.2s ease;}
       .sandbox-sugoroku-node strong{display:block;font-size:14px;margin-bottom:4px;}
       .sandbox-sugoroku-node span{display:block;font-size:12px;color:rgba(226,232,240,0.85);}
       .sandbox-sugoroku-node.selected{box-shadow:0 0 0 3px rgba(96,165,250,0.6);}
@@ -885,6 +885,12 @@
     refreshAll();
 
     root.appendChild(wrapper);
+
+    return {
+      start(){ wrapper.inert = false; },
+      stop(){ wrapper.inert = true; },
+      destroy(){ wrapper.remove(); }
+    };
 
     function refreshAll(){
       if (playState.currentNodeId && !getNode(playState.currentNodeId)){

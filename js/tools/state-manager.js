@@ -26,11 +26,7 @@
         exportError: { key: `${BASE_I18N_KEY}.status.exportError`, fallback: 'エクスポートに失敗しました。コンソールログを確認してください。', variant: 'error' },
         importReading: { key: `${BASE_I18N_KEY}.status.importReading`, fallback: ({ fileName } = {}) => `${fileName || ''} を読み込み中です…`, variant: null },
         importSuccess: { key: `${BASE_I18N_KEY}.status.importSuccess`, fallback: '全体インポートが完了しました。', variant: 'success' },
-        importError: { key: `${BASE_I18N_KEY}.status.importError`, fallback: 'インポートに失敗しました。ファイル形式を確認してください。', variant: 'error' }
-    });
-
-    const MESSAGE_DESCRIPTORS = Object.freeze({
-        importComplete: { key: `${BASE_I18N_KEY}.messages.importComplete`, fallback: '状態データをインポートしました。' }
+        importError: { key: `${BASE_I18N_KEY}.status.importError`, fallback: '全体エクスポートした fullstate-…json を選んでください。save.json はダンジョンの「インポート」で読み込めます。', variant: 'error' }
     });
 
     let lastStatusPayload = { key: null, params: null, fallback: '', variant: null };
@@ -264,9 +260,7 @@
             version: 1,
             exportedAt: new Date().toISOString()
         };
-        if (typeof global.getGameStateSnapshot === 'function') {
-            snapshot.game = deepClone(global.getGameStateSnapshot());
-        }
+        snapshot.game = deepClone(global.getGameStateSnapshot());
         const tools = {};
         const handled = new Set();
         const registry = getToolStateRegistry();
@@ -348,113 +342,46 @@
         return snapshot;
     }
 
+    function resolveToolSetter(toolId) {
+        const entry = getToolStateRegistry()?.get?.(toolId);
+        if (entry?.setState) return value => entry.setState(value);
+        // レジストリ導入前のツールにも対応する。
+        switch (toolId) {
+            case 'modMaker':
+                if (global.ModMakerTool?.setState) return value => global.ModMakerTool.setState(value);
+                return global.applyModMakerStateSnapshot;
+            case 'blockDataEditor': return value => global.BlockDataEditor.setState(value);
+            case 'sandbox': return value => global.SandboxEditor.setState(value);
+            case 'imageViewer': return value => global.ImageViewerTool.setState(value);
+        }
+    }
+
     async function applyFullSnapshot(snapshot) {
-        if (!snapshot || typeof snapshot !== 'object') {
-            throw new Error('snapshot is invalid');
+        const record = value => value && typeof value === 'object' && !Array.isArray(value);
+        if (!record(snapshot) || 'player' in snapshot || !record(snapshot.game) ||
+            (snapshot.version !== undefined && snapshot.version !== 1) ||
+            (snapshot.tools !== undefined && !record(snapshot.tools))) {
+            throw new Error('Invalid full snapshot');
         }
-        if (snapshot.game && typeof global.applyGameStateSnapshot === 'function') {
-            global.applyGameStateSnapshot(snapshot.game, { applyUI: true });
-        }
-        const toolPromises = [];
-        if (snapshot.tools && typeof snapshot.tools === 'object') {
-            const registry = getToolStateRegistry();
-            for (const [toolId, toolSnapshot] of Object.entries(snapshot.tools)) {
-                if (toolSnapshot === undefined) continue;
-                let handled = false;
-                const entry = registry?.get?.(toolId);
-                if (entry?.setState) {
-                    handled = true;
-                    try {
-                        const result = entry.setState(toolSnapshot);
-                        if (result && typeof result.then === 'function') {
-                            toolPromises.push(result.catch(err => {
-                                console.warn(`[StateManager] Failed to apply tool state for "${toolId}":`, err);
-                            }));
-                        }
-                    } catch (err) {
-                        console.warn(`[StateManager] Failed to apply tool state for "${toolId}":`, err);
-                    }
-                }
-                if (handled) continue;
-                if (toolId === 'modMaker') {
-                    if (global.ModMakerTool?.setState) {
-                        try {
-                            const result = global.ModMakerTool.setState(toolSnapshot);
-                            if (result && typeof result.then === 'function') {
-                                toolPromises.push(result.catch(err => {
-                                    console.warn('[StateManager] Failed to apply ModMaker state:', err);
-                                }));
-                            }
-                        } catch (err) {
-                            console.warn('[StateManager] Failed to apply ModMaker state:', err);
-                        }
-                    } else if (typeof global.applyModMakerStateSnapshot === 'function') {
-                        try {
-                            global.applyModMakerStateSnapshot(toolSnapshot);
-                        } catch (err) {
-                            console.warn('[StateManager] Failed to apply ModMaker snapshot:', err);
-                        }
-                    }
-                    continue;
-                }
-                if (toolId === 'blockDataEditor') {
-                    if (global.BlockDataEditor?.setState) {
-                        try {
-                            global.BlockDataEditor.setState(toolSnapshot);
-                        } catch (err) {
-                            console.warn('[StateManager] Failed to apply BlockDataEditor state:', err);
-                        }
-                    }
-                    continue;
-                }
-                if (toolId === 'sandbox') {
-                    if (global.SandboxEditor?.setState) {
-                        try {
-                            global.SandboxEditor.setState(toolSnapshot);
-                        } catch (err) {
-                            console.warn('[StateManager] Failed to apply sandbox state:', err);
-                        }
-                    }
-                    continue;
-                }
-                if (toolId === 'imageViewer') {
-                    if (global.ImageViewerTool?.setState) {
-                        try {
-                            const result = global.ImageViewerTool.setState(toolSnapshot);
-                            if (result && typeof result.then === 'function') {
-                                toolPromises.push(result.catch(err => {
-                                    console.warn('[StateManager] Failed to apply ImageViewer state:', err);
-                                }));
-                            }
-                        } catch (err) {
-                            console.warn('[StateManager] Failed to apply ImageViewer state:', err);
-                        }
-                    }
-                }
+        const tools = Object.entries(snapshot.tools || {});
+        if (tools.some(([, value]) => !record(value))) throw new Error('Invalid tool snapshot');
+
+        // ゲーム部分が不正・保存不可ならツールにも触れない。
+        global.importGameStateSnapshot(snapshot.game);
+        const failed = [];
+        for (const [toolId, value] of tools) {
+            try {
+                const setState = resolveToolSetter(toolId);
+                if (!setState || await setState(value) === false) failed.push(toolId);
+            } catch (error) {
+                console.warn('[StateManager] Failed to restore tool:', toolId, error);
+                failed.push(toolId);
             }
         }
-        if (toolPromises.length) {
-            await Promise.allSettled(toolPromises);
-        }
-        if (typeof global.saveAll === 'function') {
-            try { global.saveAll(); } catch (err) { console.warn('[StateManager] Failed to save after import:', err); }
-        }
-        if (typeof global.showSelectionScreen === 'function') {
-            try {
-                global.showSelectionScreen({ stopLoop: true, refillHp: false, resetModeToNormal: false, rebuildSelection: false });
-            } catch (err) {
-                console.warn('[StateManager] Failed to show selection screen:', err);
-            }
-        }
-        if (typeof global.addMessage === 'function') {
-            try {
-                const message = translate(
-                    MESSAGE_DESCRIPTORS.importComplete.key,
-                    null,
-                    MESSAGE_DESCRIPTORS.importComplete.fallback
-                );
-                global.addMessage(message);
-            } catch {}
+        if (failed.length) {
+            const message = translate(`${BASE_I18N_KEY}.status.partialImport`, { tools: failed.join(getToolSeparator()) },
+                () => 'ゲームは復元しましたが、一部のツールを復元できませんでした。');
+            throw Object.assign(new Error(message), { userMessage: message });
         }
     }
 
@@ -514,7 +441,9 @@
                     setStatus(refs, { ...STATUS_MESSAGES.importSuccess });
                 } catch (err) {
                     console.error('[StateManager] Import failed:', err);
-                    setStatus(refs, { ...STATUS_MESSAGES.importError });
+                    setStatus(refs, err?.userMessage
+                        ? { fallback: err.userMessage, variant: 'error' }
+                        : STATUS_MESSAGES.importError);
                 }
             });
         }

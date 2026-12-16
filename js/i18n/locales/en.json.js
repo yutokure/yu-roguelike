@@ -989,7 +989,8 @@
                 "title": "Unit Conversion Presets",
                 "insert": "Insert"
               },
-              "worksheet": { "title": "Worksheet" },
+              "worksheet": { "title": "Worksheet", "expression": "Expression", "help": "Help" },
+              "fields": { "graphExpression": "Graph expression f(x)", "graphMin": "Minimum x for the graph", "graphMax": "Maximum x for the graph", "graphCanvas": "Graph of f(x)" },
               "inputMode": {
                 "classic": "Function Notation",
                 "pretty": "Mathematical Symbols"
@@ -1010,14 +1011,15 @@
                 "empty": "(No variables defined)"
               },
               "angle": {
+                "label": "Angle unit",
                 "radians": "Radians",
                 "degrees": "Degrees"
               }
             },
             "placeholders": {
               "worksheet": {
-                "classic": "Enter expressions or commands (e.g., integrate(sin(x), x), solveEq(sin(x)=0.5, x, 1), solveSystem([\"x+y=3\",\"x-y=1\"],[\"x\",\"y\"]))",
-                "pretty": "Examples: √(2) + 1/3, 2π, (x+1)/(x−1) using mathematical symbols"
+                "classic": "Example: 1/3 + 1/6 or sqrt(9)",
+                "pretty": "Example: √(9) + 1/3 or 2π"
               },
               "preview": {
                 "expression": "(The entered expression will be visualized here)"
@@ -1046,7 +1048,7 @@
               "enterGraphExpression": "Enter an expression to plot.",
               "ready": "Math Lab is ready.",
               "engineInitialized": "Math engine initialized.",
-              "loadFailed": "Failed to load math engine. Check your internet connection."
+              "loadFailed": "The math engine failed to load. Reload the page to try again."
             },
             "results": {
               "title": "Result",
@@ -1063,6 +1065,10 @@
               "plot": "Plot",
               "range": "Range (xmin, xmax)",
               "info": "Axes auto-scale. Values with units, vectors/matrices, and complex imaginary parts are omitted.",
+              "emptyExpression": "Enter an expression to plot.",
+              "mutationUnsupported": "Assignments and function definitions are not allowed in a graph.",
+              "evaluationDetail": "First evaluation error: {message}",
+              "unrepresentableRange": "The range is too wide or too narrow to sample reliably.",
               "parseFailed": "Failed to parse expression: {message}",
               "invalidRange": "Range must be finite with xmin < xmax.",
               "noPoints": "No plottable points{detail}.",
@@ -1070,12 +1076,25 @@
               "summary": "Plotted points: {count} / {total}",
               "summaryExtra": " / Excluded {items}",
               "reasons": {
+                "nonNumeric": "Non-numeric: {count}",
+                "nonFinite": "Non-finite: {count}",
+                "evaluation": "Evaluation errors: {count}",
                 "units": "With units: {count}",
                 "composite": "Vectors/Matrices: {count}",
                 "complex": "Complex numbers: {count}"
               }
             },
             "errors": {
+              "radixPrecision": "Radix precision must be an integer from 0 through 24.",
+              "exactLimit": "Calculation limit exceeded (12,000 digits or 10,000 multiplications).",
+              "angleInput": "Only circular trigonometric functions accept an explicit angle unit.",
+              "tetraDomain": "tetra requires a finite non-negative real base and a finite real height.",
+              "tetraReciprocal": "The reciprocal at this negative height is undefined for base zero.",
+              "tetraZeroHeight": "A base of zero requires an integer height.",
+              "tetraNumericalLimit": "This non-integer tetration is outside the numerical range.",
+              "slogDomain": "slog requires a positive finite real base and value.",
+              "slogBaseLimit": "This slog supports bases strictly greater than e^(1/e).",
+              "slogConvergence": "slog could not determine a height within the calculation limit.",
               "radixRange": "Radix must be an integer between 2 and 30.",
               "radixInvalidCharacter": "The value contains characters not valid for the selected radix.",
               "expressionParse": "Could not interpret the expression. Provide a string or math.js node.",

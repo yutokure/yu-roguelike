@@ -89,26 +89,31 @@
       return Promise.resolve(window.math);
     }
     if (mathLoader) return mathLoader;
+    let script = document.querySelector('script[data-mathjs="1"]');
     mathLoader = new Promise((resolve, reject) => {
-      const existing = document.querySelector(`script[data-mathjs="1"]`);
-      if (existing) {
-        existing.addEventListener('load', () => resolve(window.math));
-        existing.addEventListener('error', reject);
+      function loaded(){
+        if (window.math && window.math.create) resolve(window.math);
+        else failed();
+      }
+      function failed(){
+        reject(new Error('math.js failed to load'));
+      }
+      if (script) {
+        script.addEventListener('load', loaded, { once: true });
+        script.addEventListener('error', failed, { once: true });
         return;
       }
-      const script = document.createElement('script');
+      script = document.createElement('script');
       script.src = resolveAssetUrl(MATHJS_PATH);
       script.async = true;
       script.setAttribute('data-mathjs', '1');
-      script.onload = () => {
-        if (window.math && window.math.create) {
-          resolve(window.math);
-        } else {
-          reject(new Error('math.js failed to load'));
-        }
-      };
-      script.onerror = () => reject(new Error('math.js failed to load'));
+      script.addEventListener('load', loaded, { once: true });
+      script.addEventListener('error', failed, { once: true });
       document.head.appendChild(script);
+    }).catch(err => {
+      script?.remove();
+      mathLoader = null;
+      throw err;
     });
     return mathLoader;
   }
@@ -169,7 +174,8 @@
     let destroyed = false;
     let mathRef = null;
     let math = null;
-    let scope = { ans: 0 };
+    // The scope object is stable because math.js functions close over the object on definition.
+    const scope = { ans: 0 };
     let totalComputations = 0;
     let totalGraphs = 0;
     const shortcuts = opts?.shortcuts;
@@ -183,9 +189,7 @@
     container.className = 'math-lab-root';
     Object.assign(container.style, {
       width: '100%',
-      height: '100%',
       display: 'flex',
-      alignItems: 'center',
       justifyContent: 'center',
       background: 'radial-gradient(circle at 20% 20%, rgba(59,130,246,0.08), rgba(8,11,23,0.92))',
       color: '#e2e8f0',
@@ -193,13 +197,8 @@
     });
 
     const panel = document.createElement('div');
+    panel.className = 'math-lab-panel';
     Object.assign(panel.style, {
-      width: 'min(960px, 96%)',
-      height: 'min(640px, 94%)',
-      display: 'grid',
-      gridTemplateColumns: '260px 1fr',
-      gap: '16px',
-      padding: '18px',
       background: 'linear-gradient(150deg,#0f172a,#111827)',
       borderRadius: '24px',
       border: '1px solid rgba(148,163,184,0.18)',
@@ -217,6 +216,7 @@
       background: 'rgba(15,23,42,0.82)',
       zIndex: '4'
     });
+    loadingOverlay.setAttribute('role', 'status');
     const loadingMessage = document.createElement('div');
     Object.assign(loadingMessage.style, {
       textAlign: 'center',
@@ -230,13 +230,11 @@
     loadingOverlay.appendChild(loadingMessage);
 
     const keypadPanel = document.createElement('div');
+    keypadPanel.className = 'math-lab-keypad';
     Object.assign(keypadPanel.style, {
       display: 'flex',
       flexDirection: 'column',
-      gap: '14px',
-      height: '100%',
-      minHeight: '0',
-      overflow: 'hidden'
+      gap: '14px'
     });
 
     const functionGroupContainer = document.createElement('div');
@@ -253,14 +251,8 @@
     keypadPanel.appendChild(functionGroupContainer);
 
     const workspace = document.createElement('div');
-    Object.assign(workspace.style, {
-      display: 'grid',
-      gridTemplateRows: 'auto auto 1fr auto',
-      gap: '14px',
-      minHeight: '0'
-    });
+    workspace.className = 'math-lab-workspace';
 
-    panel.appendChild(keypadPanel);
     panel.appendChild(workspace);
     panel.appendChild(loadingOverlay);
     container.appendChild(panel);
@@ -341,14 +333,14 @@
     let radianMode = true;
     let resultMode = 'symbolic';
     let expressionMode = 'classic';
-    let history = [];
+    const syncedInputs = { classic: '', pretty: '' };
+    const history = [];
+    const HISTORY_LIMIT = 80;
     let numericMath = null;
     let moreDigitsButton = null;
     let approxRawValue = null;
     let approxManualText = null;
     let approxDigitsShown = 10;
-    let approxHasMoreDigits = false;
-    let approxForceEllipsis = false;
     let latestHistoryEntry = null;
     let lastSymbolicRaw = null;
 
@@ -556,10 +548,10 @@
         buttons: [
           { label: 'π', text: 'pi', },
           { label: 'e', text: 'e', },
-          { label: 'φ', text: '(1+sqrt(5))/2', },
-          { label: 'c', text: 'c', },
-          { label: 'G', text: 'G', },
-          { label: 'ℏ', text: 'hbar', },
+          { label: 'φ', text: 'phi', },
+          { label: 'c', text: 'speedOfLight', },
+          { label: 'G', text: 'gravitationConstant', },
+          { label: 'ℏ', text: 'reducedPlanckConstant', },
           { label: 'deg', text: 'deg', },
           { label: 'rad', text: 'rad', },
           { label: 'kg', text: 'kg', },
@@ -569,152 +561,103 @@
     ];
 
     const RADIX_DIGITS = '0123456789ABCDEFGHIJKLMNOPQRST';
+    const EXACT_DIGIT_LIMIT = 12000;
+    const EXACT_FACTOR_LIMIT = 10000n;
+    const EXACT_MAGNITUDE_LIMIT = 10n ** BigInt(EXACT_DIGIT_LIMIT);
+
+    function exactLimitError(){
+      return new Error(errorText('exactLimit', '計算の上限（12,000 桁または 10,000 回の乗算）を超えています。'));
+    }
+
+    function exactRational(value){
+      if (mathRef?.isFraction?.(value)) return [value.s * value.n, value.d];
+      if (typeof value === 'bigint') return [value, 1n];
+      if (typeof value !== 'number' && !mathRef?.isBigNumber?.(value)) return null;
+      const match = /^(-?)([0-9]+)(?:\.([0-9]+))?(?:e([+-]?[0-9]+))?$/i.exec(String(value));
+      if (!match) return null;
+      const [, sign, integer, fraction = '', exponent = '0'] = match;
+      const digits = integer + fraction;
+      const scale = Number(exponent) - fraction.length;
+      if (digits.length > EXACT_DIGIT_LIMIT || Math.abs(scale) > EXACT_DIGIT_LIMIT) {
+        throw exactLimitError();
+      }
+      const n = BigInt(sign + digits);
+      return scale >= 0
+        ? [n * 10n ** BigInt(scale), 1n]
+        : [n, 10n ** BigInt(-scale)];
+    }
 
     function ensureRadix(value){
-      const num = Number(ensureFiniteNumber(value));
-      if (!Number.isInteger(num) || num < 2 || num > 30) {
-        throw new Error(errorText('radixRange', '基数は 2 以上 30 以下の整数で指定してください。'));
+      const pair = exactRational(value);
+      if (pair && pair[0] % pair[1] === 0n) {
+        const base = pair[0] / pair[1];
+        if (base >= 2n && base <= 30n) return Number(base);
       }
-      return num;
+      throw new Error(errorText('radixRange', '基数は 2 以上 30 以下の整数で指定してください。'));
     }
 
     function clampRadixPrecision(value){
-      if (value === undefined || value === null) return 12;
-      const num = Number(value);
-      if (!Number.isFinite(num)) return 12;
-      return Math.max(0, Math.min(24, Math.floor(num)));
+      if (value === undefined) return 12;
+      const pair = exactRational(value);
+      if (pair && pair[0] >= 0n && pair[0] % pair[1] === 0n && pair[0] / pair[1] <= 24n) {
+        return Number(pair[0] / pair[1]);
+      }
+      throw new Error(errorText('radixPrecision', '小数部の桁数は 0 以上 24 以下の整数で指定してください。'));
     }
 
     function parseRadixText(text, base){
-      if (typeof text !== 'string') return null;
-      let str = text.trim().toUpperCase();
-      if (!str) return null;
-      let sign = 1;
-      if (str.startsWith('+')) {
-        str = str.slice(1);
-      } else if (str.startsWith('-')) {
-        sign = -1;
-        str = str.slice(1);
+      const match = typeof text === 'string' && /^([+-]?)([0-9a-z]*)(?:\.([0-9a-z]*))?$/i.exec(text.trim());
+      if (!match || (!match[2] && !match[3])) {
+        throw new Error(errorText('radixInvalidCharacter', '指定した基数に対応しない文字が含まれています。'));
       }
-      if (!str) return null;
-      const parts = str.split('.');
-      if (parts.length > 2) return null;
-      const intPart = parts[0] || '';
-      const fracPart = parts[1] || '';
-      const pattern = new RegExp(`^[${RADIX_DIGITS.slice(0, base)}]*$`);
-      if (!pattern.test(intPart) || !pattern.test(fracPart)) return null;
-      let value = 0;
-      for (let i = 0; i < intPart.length; i++) {
-        const digit = RADIX_DIGITS.indexOf(intPart[i]);
-        if (digit < 0 || digit >= base) return null;
-        value = value * base + digit;
-      }
-      let fraction = 0;
-      let factor = 1 / base;
-      for (let i = 0; i < fracPart.length; i++) {
-        const digit = RADIX_DIGITS.indexOf(fracPart[i]);
-        if (digit < 0 || digit >= base) return null;
-        fraction += digit * factor;
-        factor /= base;
-      }
-      const result = sign * (value + fraction);
-      return Number.isFinite(result) ? result : null;
-    }
-
-    function decodeBaseValue(value, base){
-      if (typeof value === 'string') {
-        const parsed = parseRadixText(value, base);
-        if (parsed === null) {
+      const [, sign, whole, fraction = ''] = match;
+      if (whole.length + fraction.length > EXACT_DIGIT_LIMIT) throw exactLimitError();
+      const radix = BigInt(base);
+      let numerator = 0n;
+      for (const ch of (whole + fraction).toUpperCase()) {
+        const digit = RADIX_DIGITS.indexOf(ch);
+        if (digit < 0 || digit >= base) {
           throw new Error(errorText('radixInvalidCharacter', '指定した基数に対応しない文字が含まれています。'));
         }
-        return parsed;
+        numerator = numerator * radix + BigInt(digit);
       }
-      if (value && typeof value.valueOf === 'function' && value.valueOf() !== value) {
-        return decodeBaseValue(value.valueOf(), base);
-      }
-      return ensureFiniteNumber(value);
+      const denominator = radix ** BigInt(fraction.length);
+      if (numerator / denominator >= EXACT_MAGNITUDE_LIMIT) throw exactLimitError();
+      return [sign === '-' ? -numerator : numerator, denominator];
     }
 
-    function convertDecimalToRadix(num, base, precision = 12){
-      const numeric = ensureFiniteNumber(num);
-      if (!Number.isFinite(numeric)) return 'NaN';
-      if (base < 2) return String(numeric);
-      const negative = numeric < 0;
-      let absValue = Math.abs(numeric);
-      let intPart = Math.floor(absValue);
-      if (!Number.isFinite(intPart)) return 'NaN';
-      let intStr = '';
-      if (intPart === 0) {
-        intStr = '0';
-      } else {
-        while (intPart > 0) {
-          const digit = intPart % base;
-          intStr = RADIX_DIGITS[digit] + intStr;
-          intPart = Math.floor(intPart / base);
-        }
+    function encodeRadix([numerator, denominator], base, precision){
+      const radix = BigInt(base);
+      const negative = numerator < 0n;
+      const abs = negative ? -numerator : numerator;
+      const integer = (abs / denominator).toString(base).toUpperCase();
+      if (integer.length > EXACT_DIGIT_LIMIT) throw exactLimitError();
+      let remainder = abs % denominator;
+      let fraction = '';
+      for (let i = 0; i < precision && remainder > 0n; i++) {
+        remainder *= radix;
+        fraction += RADIX_DIGITS[Number(remainder / denominator)];
+        remainder %= denominator;
       }
-      let fracStr = '';
-      const digitCount = Math.max(0, Math.min(precision, 24));
-      let fraction = absValue - Math.floor(absValue);
-      if (fraction > 0 && digitCount > 0) {
-        for (let i = 0; i < digitCount && fraction > 1e-12; i++) {
-          fraction *= base;
-          let digit = Math.floor(fraction + 1e-12);
-          if (digit >= base) {
-            digit = base - 1;
-            fraction = 0;
-          }
-          fracStr += RADIX_DIGITS[digit];
-          fraction -= digit;
-        }
-        fracStr = fracStr.replace(/0+$/, '');
-      }
-      const combined = fracStr ? `${intStr}.${fracStr}` : intStr;
-      return negative && combined !== '0' ? `-${combined}` : combined;
-    }
-
-    function cloneScope(source = scope){
-      const target = {};
-      if (!source) return target;
-      Object.keys(source).forEach(key => {
-        target[key] = source[key];
-      });
-      return target;
+      fraction = fraction.replace(/0+$/, '');
+      return (negative && (integer !== '0' || fraction) ? '-' : '') + integer + (fraction ? '.' + fraction : '');
     }
 
     function cloneScopePlain(source = scope){
-      const target = {};
-      if (!source) return target;
-      Object.keys(source).forEach(key => {
-        target[key] = source[key];
-      });
-      return target;
+      if (source && typeof source.entries === 'function' && typeof source.get === 'function') {
+        return Object.fromEntries(source.entries());
+      }
+      return { ...source };
     }
 
-    function compileExpression(expr){
-      if (expr && typeof expr.evaluate === 'function') return expr;
-      if (typeof expr === 'string') {
-        return math.parse(expr);
-      }
-      throw new Error(errorText('expressionParse', '式を解釈できませんでした。文字列または math.js のノードを渡してください。'));
+    function cloneScope(source = scope, deep = false){
+      const copy = cloneScopePlain(source);
+      return deep ? mathRef.clone(copy) : copy;
     }
 
-    function normalizeEquation(expr){
-      if (expr && expr.isOperatorNode && expr.op === '=' && Array.isArray(expr.args) && expr.args.length === 2) {
-        try {
-          const lhs = expr.args[0].toString({ parenthesis: 'auto' });
-          const rhs = expr.args[1].toString({ parenthesis: 'auto' });
-          return math.parse(`(${lhs}) - (${rhs})`);
-        } catch {}
-        return expr;
-      }
-      if (typeof expr !== 'string') return expr;
-      if (!expr.includes('=')) return expr;
-      const [lhs, rhs] = expr.split('=').map(part => part.trim());
-      if (lhs && rhs) {
-        return `(${lhs}) - (${rhs})`;
-      }
-      return expr;
+    function restoreScope(snapshot){
+      for (const key of Object.keys(scope)) delete scope[key];
+      Object.assign(scope, snapshot);
     }
 
     function ensureFiniteNumber(value){
@@ -819,6 +762,7 @@
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.textContent = btnDef.label;
+          if (btnDef.label !== btnDef.text) btn.title = btnDef.text;
           Object.assign(btn.style, {
             overflowWrap: 'anywhere',
             padding: '11px 8px',
@@ -846,7 +790,7 @@
         section.appendChild(headerButton);
         section.appendChild(grid);
 
-        let collapsed = false;
+        let collapsed = group.id !== 'standard';
         const updateCollapsed = () => {
           grid.style.display = collapsed ? 'none' : 'grid';
           chevron.textContent = collapsed ? '▸' : '▾';
@@ -884,6 +828,7 @@
       });
 
       unitSelect = document.createElement('select');
+      registerLocaleBinding(() => labelControl(unitSelect, 'unitTemplates.title', '単位変換テンプレート'));
       Object.assign(unitSelect.style, {
         padding: '10px 12px',
         borderRadius: '10px',
@@ -894,7 +839,7 @@
       });
       const unitTemplates = [
         { key: 'length', label: '長さ: 5 cm → inch', expr: '5 cm to inch' },
-        { key: 'mass', label: '重さ: 70 kg → lb', expr: '70 kg to pound' },
+        { key: 'mass', label: '重さ: 70 kg → lb', expr: '70 kg to lb' },
         { key: 'energy', label: 'エネルギー: 1 kWh → J', expr: '1 kWh to J' },
         { key: 'temperature', label: '温度: 25 degC → degF', expr: '25 degC to degF' },
         { key: 'speed', label: '速度: 100 km/h → m/s', expr: '100 km/h to m/s' }
@@ -933,6 +878,7 @@
 
     function buildWorkspace(){
       const topBar = document.createElement('div');
+      topBar.className = 'math-lab-toolbar';
       Object.assign(topBar.style, {
         display: 'flex',
         justifyContent: 'space-between',
@@ -944,6 +890,8 @@
       });
 
       const angleGroup = document.createElement('div');
+      angleGroup.setAttribute('role', 'group');
+      registerLocaleBinding(() => labelControl(angleGroup, 'angle.label', '角度の単位'));
       Object.assign(angleGroup.style, {
         display: 'flex',
         gap: '8px',
@@ -966,6 +914,7 @@
       angleGroup.appendChild(angleToggleDeg.wrapper);
 
       statusBar = document.createElement('div');
+      statusBar.setAttribute('role', 'status');
       Object.assign(statusBar.style, {
         fontSize: '12px',
         color: '#cbd5f5',
@@ -987,6 +936,7 @@
       topBar.appendChild(statusBar);
 
       const worksheet = document.createElement('div');
+      worksheet.className = 'math-lab-worksheet';
       Object.assign(worksheet.style, {
         background: 'linear-gradient(180deg, rgba(15,23,42,0.45), rgba(8,11,23,0.65))',
         borderRadius: '18px',
@@ -997,7 +947,22 @@
         gap: '14px'
       });
 
+      const worksheetHeading = document.createElement('div');
+      worksheetHeading.className = 'math-lab-worksheet-heading';
       const worksheetHeader = document.createElement('div');
+      const helpLink = document.createElement('a');
+      helpLink.target = '_blank';
+      helpLink.rel = 'noopener';
+      registerLocaleBinding(() => {
+        const locale = document.documentElement.lang;
+        const guide = locale === 'ja' ? 'manual/minigames/game-math-lab.html'
+          : locale === 'fr' ? 'manual/minigames/game-math-lab-fr.html'
+            : 'manual/en/minigames.html#game-math-lab';
+        helpLink.href = resolveAssetUrl(guide);
+        helpLink.hreflang = ['ja', 'fr'].includes(locale) ? locale : 'en';
+        helpLink.textContent = uiText('worksheet.help', '使い方');
+      });
+      worksheetHeading.append(worksheetHeader, helpLink);
       registerLocaleBinding(() => {
         worksheetHeader.textContent = uiText('worksheet.title', 'ワークシート');
       });
@@ -1032,7 +997,8 @@
 
       expressionInputClassic = document.createElement('textarea');
       registerLocaleBinding(() => {
-        expressionInputClassic.placeholder = placeholderText('worksheet.classic', '式やコマンドを入力 (例: integrate(sin(x), x), solveEq(sin(x)=0.5, x, 1), solveSystem(["x+y=3","x-y=1"],["x","y"]))');
+        labelControl(expressionInputClassic, 'worksheet.expression', '計算式');
+        expressionInputClassic.placeholder = placeholderText('worksheet.classic', '例: 1/3 + 1/6 または sqrt(9)');
       });
       Object.assign(expressionInputClassic.style, {
         minHeight: '110px',
@@ -1048,7 +1014,8 @@
 
       expressionInputPretty = document.createElement('textarea');
       registerLocaleBinding(() => {
-        expressionInputPretty.placeholder = placeholderText('worksheet.pretty', '例: √(2) + 1/3, 2π, (x+1)/(x−1) など数学記号で入力');
+        labelControl(expressionInputPretty, 'worksheet.expression', '計算式');
+        expressionInputPretty.placeholder = placeholderText('worksheet.pretty', '例: √(9) + 1/3 または 2π');
       });
       Object.assign(expressionInputPretty.style, {
         minHeight: '110px',
@@ -1087,6 +1054,7 @@
       });
 
       expressionPreviewEl = document.createElement('div');
+      expressionPreviewEl.className = 'math-lab-formula';
       Object.assign(expressionPreviewEl.style, {
         minHeight: '52px',
         borderRadius: '12px',
@@ -1107,6 +1075,7 @@
       previewCard.appendChild(expressionPreviewEl);
 
       const worksheetButtons = document.createElement('div');
+      worksheetButtons.className = 'math-lab-actions';
       Object.assign(worksheetButtons.style, {
         display: 'flex',
         gap: '12px'
@@ -1187,6 +1156,7 @@
       resultModeSwitch.appendChild(resultToggleNumeric.button);
       exactResultEl = document.createElement('div');
       approxResultEl = document.createElement('div');
+      exactResultEl.className = approxResultEl.className = 'math-lab-formula';
       [exactResultEl, approxResultEl].forEach(el => {
         Object.assign(el.style, {
           background: 'rgba(15,23,42,0.45)',
@@ -1237,16 +1207,16 @@
         const nextDigits = Math.min(MAX_DECIMAL_DIGITS, approxDigitsShown + DECIMAL_DIGIT_STEP);
         if (nextDigits !== approxDigitsShown) {
           approxDigitsShown = nextDigits;
-          updateApproxDisplay();
-          if (latestHistoryEntry && approxResultEl?.dataset?.rawValue) {
-            latestHistoryEntry.approx = approxResultEl.dataset.rawValue;
-            updateHistory();
+          const display = updateApproxDisplay();
+          if (latestHistoryEntry) {
+            latestHistoryEntry.approx = display;
+            if (resultMode === 'numeric') historyBody.lastElementChild.textContent = display;
           }
         }
       });
       resultCard.appendChild(moreDigitsButton);
 
-      worksheet.appendChild(worksheetHeader);
+      worksheet.appendChild(worksheetHeading);
       worksheet.appendChild(inputModeSwitch);
       worksheet.appendChild(expressionInputClassic);
       worksheet.appendChild(expressionInputPretty);
@@ -1255,9 +1225,9 @@
       worksheet.appendChild(resultCard);
 
       const midPanel = document.createElement('div');
+      midPanel.className = 'math-lab-mid';
       Object.assign(midPanel.style, {
         display: 'grid',
-        gridTemplateColumns: '1fr 240px',
         gap: '16px',
         minHeight: '0'
       });
@@ -1283,9 +1253,10 @@
       });
 
       const historyTable = document.createElement('div');
+      historyTable.className = 'math-lab-history';
       Object.assign(historyTable.style, {
         display: 'grid',
-        gridTemplateColumns: '1fr 1fr',
+        gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
         gap: '8px',
         fontSize: '12px',
         color: '#e2e8f0',
@@ -1332,7 +1303,8 @@
         variableReset.textContent = uiText('variables.reset', '変数をクリア');
       });
       variableReset.addEventListener('click', () => {
-        scope = { ans: 0 };
+        if (!active) return;
+        restoreScope({ ans: scope.ans });
         updateVariables();
         notifyStatusKey('scopeReset', 'スコープを初期化しました。');
       });
@@ -1345,6 +1317,7 @@
       midPanel.appendChild(variableCard);
 
       const graphCard = document.createElement('div');
+      graphCard.className = 'math-lab-graph';
       Object.assign(graphCard.style, {
         borderRadius: '18px',
         border: '1px solid rgba(148,163,184,0.15)',
@@ -1365,6 +1338,7 @@
 
       graphInput = document.createElement('input');
       registerLocaleBinding(() => {
+        labelControl(graphInput, 'fields.graphExpression', 'グラフの式 f(x)');
         graphInput.placeholder = placeholderText('graph.expression', 'f(x) を入力 (例: sin(x) / x)');
       });
       Object.assign(graphInput.style, {
@@ -1378,9 +1352,9 @@
       });
 
       const graphControls = document.createElement('div');
+      graphControls.className = 'math-lab-graph-controls';
       Object.assign(graphControls.style, {
         display: 'grid',
-        gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
         gap: '10px'
       });
 
@@ -1390,6 +1364,10 @@
       graphXMax = document.createElement('input');
       graphXMax.type = 'number';
       graphXMax.value = '10';
+      registerLocaleBinding(() => {
+        labelControl(graphXMin, 'fields.graphMin', 'グラフの最小 x');
+        labelControl(graphXMax, 'fields.graphMax', 'グラフの最大 x');
+      });
       [graphXMin, graphXMax].forEach(inp => {
         Object.assign(inp.style, {
           borderRadius: '10px',
@@ -1414,6 +1392,8 @@
       graphControls.appendChild(plotButton);
 
       graphCanvas = document.createElement('canvas');
+      graphCanvas.setAttribute('role', 'img');
+      registerLocaleBinding(() => labelControl(graphCanvas, 'fields.graphCanvas', '関数 f(x) のグラフ'));
       graphCanvas.width = 640;
       graphCanvas.height = 240;
       Object.assign(graphCanvas.style, {
@@ -1452,6 +1432,7 @@
 
       workspace.appendChild(topBar);
       workspace.appendChild(worksheet);
+      workspace.appendChild(keypadPanel);
       workspace.appendChild(midPanel);
       workspace.appendChild(graphCard);
 
@@ -1472,6 +1453,10 @@
       setExpressionMode('classic', true);
       setResultMode('symbolic', true);
       updateExpressionPreview();
+    }
+
+    function labelControl(element, key, fallback){
+      element.setAttribute('aria-label', uiText(key, fallback));
     }
 
     function buildPrimaryButton(label, accent){
@@ -1516,6 +1501,7 @@
       });
       btn.addEventListener('click', () => onClick());
       const setActive = (active) => {
+        btn.setAttribute('aria-pressed', String(active));
         btn.style.background = active ? `linear-gradient(135deg, ${accent}66, rgba(15,23,42,0.6))` : 'rgba(15,23,42,0.65)';
         btn.style.color = active ? '#f0fdf4' : '#cbd5f5';
       };
@@ -1526,29 +1512,36 @@
     function attachShiftEnterListener(element){
       if (!element) return;
       element.addEventListener('keydown', evt => {
-        if (evt.key === 'Enter' && evt.shiftKey) {
-          evt.preventDefault();
-          evaluateExpression();
-        }
+        if (evt.key !== 'Enter' || !evt.shiftKey || evt.isComposing || evt.keyCode === 229) return;
+        evt.preventDefault();
+        if (!evt.repeat && active) evaluateExpression();
       });
     }
 
     function syncClassicFromPretty(){
       if (!expressionInputPretty || !expressionInputClassic) return;
-      expressionInputClassic.value = convertPrettyToAscii(expressionInputPretty.value);
+      const text = expressionInputPretty.value;
+      if (text !== syncedInputs.pretty) {
+        syncedInputs.pretty = text;
+        syncedInputs.classic = expressionInputClassic.value = convertPrettyToAscii(text);
+      }
       updateExpressionPreview();
     }
 
     function syncPrettyFromClassic(){
       if (!expressionInputPretty || !expressionInputClassic) return;
-      expressionInputPretty.value = convertAsciiToPretty(expressionInputClassic.value);
+      const text = expressionInputClassic.value;
+      if (text !== syncedInputs.classic) {
+        syncedInputs.classic = text;
+        syncedInputs.pretty = expressionInputPretty.value = convertAsciiToPretty(text);
+      }
       updateExpressionPreview();
     }
 
     function setExpressionMode(mode, silent = false){
       if (!expressionInputClassic || !expressionInputPretty) return;
       if (expressionMode === mode && !silent) {
-        if (expressionInput) expressionInput.focus();
+        focusWorksheet();
         return;
       }
       expressionMode = mode;
@@ -1567,18 +1560,18 @@
       }
       expressionModeToggleClassic?.setActive(mode === 'classic');
       expressionModeTogglePretty?.setActive(mode === 'pretty');
-      try { expressionInput?.focus(); } catch {}
+      if (!silent) {
+        focusWorksheet();
+      }
       updateExpressionPreview();
     }
 
     function setResultMode(mode, silent = false){
-      if (resultMode === mode && !silent) {
-        updateResultDisplay();
-        return;
-      }
+      const changed = resultMode !== mode;
       resultMode = mode;
       updateResultDisplay();
-      if (!silent) {
+      if (changed) updateHistory();
+      if (changed && !silent) {
         if (mode === 'symbolic') {
           notifyStatusKey('resultModeSymbolic', '結果表示: 分数/記号モード');
         } else {
@@ -1596,19 +1589,18 @@
       if (resultSubLabelApprox) resultSubLabelApprox.style.display = showSymbolic ? 'none' : 'block';
       resultToggleSymbolic?.setActive(showSymbolic);
       resultToggleNumeric?.setActive(!showSymbolic);
-      if (showSymbolic) {
-        renderSymbolicResult(lastSymbolicRaw);
-      }
       updateApproxDisplay();
-      updateHistory();
     }
 
     function buildToggle(label, activeState, onClick){
-      const wrapper = document.createElement('div');
+      const wrapper = document.createElement('button');
+      wrapper.type = 'button';
+      wrapper.setAttribute('aria-pressed', String(activeState));
       Object.assign(wrapper.style, {
         display: 'flex',
         alignItems: 'center',
         gap: '6px',
+        color: 'inherit',
         padding: '6px 10px',
         borderRadius: '999px',
         border: '1px solid rgba(148,163,184,0.3)',
@@ -1634,6 +1626,7 @@
         onClick();
       });
       return { wrapper, dot, labelEl: text, setActive: (state) => {
+        wrapper.setAttribute('aria-pressed', String(state));
         wrapper.style.background = state ? 'rgba(59,130,246,0.28)' : 'rgba(15,23,42,0.55)';
         dot.style.background = state ? '#38bdf8' : '#94a3b8';
       }};
@@ -1659,7 +1652,7 @@
       const pos = start + valueToInsert.length;
       target.selectionStart = pos;
       target.selectionEnd = pos;
-      target.focus();
+      focusWorksheet();
       if (expressionMode === 'pretty') {
         syncClassicFromPretty();
       } else {
@@ -1707,62 +1700,32 @@
       Re: '\\Re', Im: '\\Im', arg: '\\arg'
     };
 
-    const TEX_HANDLERS = {
-      'OperatorNode:divide': (node, options) => {
-        const [a, b] = node.args || [];
-        const left = a ? a.toTex(options) : '';
-        const right = b ? b.toTex(options) : '';
-        return `\\frac{${left}}{${right}}`;
-      },
-      FunctionNode: (node, options) => {
-        const name = node.name || node.fn?.name || '';
-        const args = node.args || [];
-        const argsTex = args.map(arg => arg.toTex(options));
-        if (name === 'sqrt') {
-          const radicand = argsTex[0] ?? '';
-          return `\\sqrt{${radicand}}`;
+    function expressionTexHandler(node, options){
+      // math.js expects a node callback (an object handler maps function names, not node types).
+      if (!node.isFunctionNode) return undefined;
+      const args = node.args || [];
+      const argsTex = args.map(arg => arg.toTex(options));
+      if (!node.fn?.isSymbolNode) return node.fn.toTex(options) + joinArgsAsGroup(argsTex);
+
+      const name = node.name;
+      const [first, second] = argsTex;
+      if (argsTex.length === 1) {
+        if (name === 'sqrt' || name === 'nthRoot') return `\\sqrt{${first}}`;
+        if (name === 'cbrt') return `\\sqrt[3]{${first}}`;
+        if (name === 'abs') return `\\left|${first}\\right|`;
+        if (name === 'floor') return `\\left\\lfloor${first}\\right\\rfloor`;
+        if (name === 'ceil') return `\\left\\lceil${first}\\right\\rceil`;
+        if (name === 'log10' || name === 'log2') {
+          return `\\log_{${name.slice(3)}}${joinArgsAsGroup(argsTex)}`;
         }
-        if (name === 'nthRoot') {
-          const radicand = argsTex[0] ?? '';
-          const degree = argsTex[1] ?? '';
-          return `\\sqrt[${degree}]{${radicand}}`;
-        }
-        if (name === 'cbrt') {
-          const radicand = argsTex[0] ?? '';
-          return `\\sqrt[3]{${radicand}}`;
-        }
-        if (name === 'abs') {
-          const value = argsTex[0] ?? '';
-          return `\\left|${value}\\right|`;
-        }
-        if (name === 'floor') {
-          const value = argsTex[0] ?? '';
-          return `\\left\\lfloor${value}\\right\\rfloor`;
-        }
-        if (name === 'ceil') {
-          const value = argsTex[0] ?? '';
-          return `\\left\\lceil${value}\\right\\rceil`;
-        }
-        if (name === 'log' && argsTex.length === 2) {
-          return `\\log_{${argsTex[1]}}\\left(${argsTex[0]}\\right)`;
-        }
-        if (name === 'log10' && argsTex.length >= 1) {
-          return `\\log_{10}\\left(${argsTex[0]}\\right)`;
-        }
-        if (name === 'log2' && argsTex.length >= 1) {
-          return `\\log_{2}\\left(${argsTex[0]}\\right)`;
-        }
-        const command = LATEX_FUNCTION_MAP[name];
-        if (command) {
-          if (command === '\\sum' || command === '\\prod') {
-            return `${command}${joinArgsAsGroup(argsTex)}`;
-          }
-          return `${command}${joinArgsAsGroup(argsTex)}`;
-        }
-        const escaped = escapeLatexIdentifier(name);
-        return `\\operatorname{${escaped}}${joinArgsAsGroup(argsTex)}`;
       }
-    };
+      if (argsTex.length === 2) {
+        if (name === 'nthRoot') return `\\sqrt[${second}]{${first}}`;
+        if (name === 'log') return `\\log_{${second}}${joinArgsAsGroup([first])}`;
+      }
+      const command = Object.hasOwn(LATEX_FUNCTION_MAP, name) ? LATEX_FUNCTION_MAP[name] : null;
+      return (command || `\\operatorname{${escapeLatexIdentifier(name)}}`) + joinArgsAsGroup(argsTex);
+    }
 
     function setPlainMathContent(target, text){
       if (!target) return;
@@ -1785,7 +1748,7 @@
       }
       ensureMathJax()
         .then(mjx => {
-          if (!mjx || (target.dataset && target.dataset.tex !== tex)) return;
+          if (destroyed || !target.isConnected || !mjx || (target.dataset && target.dataset.tex !== tex)) return;
           const renderPromise = mjx.tex2chtmlPromise
             ? mjx.tex2chtmlPromise(tex, { display: false })
             : mjx.tex2chtml
@@ -1797,8 +1760,7 @@
                   : null;
           if (!renderPromise) return;
           return renderPromise.then(node => {
-            if (target.dataset && target.dataset.tex !== tex) return;
-            if (!node) return;
+            if (destroyed || !target.isConnected || (target.dataset && target.dataset.tex !== tex) || !node) return;
             target.innerHTML = '';
             target.appendChild(node);
             if (mjx.startup?.document) {
@@ -1822,7 +1784,7 @@
       if (!ascii) return null;
       try {
         const node = math.parse(ascii);
-        return node.toTex({ parenthesis: 'auto', implicit: 'hide', handler: TEX_HANDLERS });
+        return node.toTex({ parenthesis: 'auto', implicit: 'hide', handler: expressionTexHandler });
       } catch {
         return null;
       }
@@ -1848,23 +1810,28 @@
       }
     }
 
+    let expressionPreviewKey;
     function updateExpressionPreview(){
       if (!expressionPreviewEl) return;
       const source = expressionMode === 'pretty'
         ? (expressionInputPretty?.value || '')
         : (expressionInputClassic?.value || '');
       const trimmed = source.trim();
+      const placeholder = expressionPreviewPlaceholder || placeholderText('preview.expression', '（入力中の式がここに可視化されます）');
+      // A textarea's change event fires on blur, between the click's down/up.
+      // Keep the already-rendered preview in place when that event carries no edit.
+      const key = trimmed ? JSON.stringify([Boolean(math), source]) : JSON.stringify([placeholder]);
+      if (key === expressionPreviewKey) return;
+      expressionPreviewKey = key;
       if (!trimmed) {
         expressionPreviewEl.style.opacity = '0.65';
-        const placeholder = expressionPreviewPlaceholder || placeholderText('preview.expression', '（入力中の式がここに可視化されます）');
         setPlainMathContent(expressionPreviewEl, placeholder);
         return;
       }
-      const displayText = expressionMode === 'pretty'
-        ? source
-        : convertAsciiToPretty(source);
       expressionPreviewEl.style.opacity = '1';
-      renderSymbolicTextInto(expressionPreviewEl, displayText, displayText);
+      // Parse the same input as Calculate. Converting it to display glyphs and back first
+      // could show a different expression from the one about to be evaluated.
+      renderSymbolicTextInto(expressionPreviewEl, source, source);
     }
 
     function renderSymbolicResult(text){
@@ -1894,30 +1861,42 @@
       }
     }
 
+    function appendHistoryEntry(item){
+      const exprCell = document.createElement('div');
+      exprCell.textContent = item.expr;
+      exprCell.style.opacity = '0.85';
+      const resultCell = document.createElement('div');
+      if (resultMode === 'numeric') {
+        resultCell.textContent = item.approx;
+        resultCell.style.fontFamily = '"Fira Code", monospace';
+      } else {
+        renderSymbolicTextInto(resultCell, item.symbolic);
+      }
+      historyBody.append(exprCell, resultCell);
+    }
+
     function updateHistory(){
       if (!historyBody) return;
-      historyBody.innerHTML = '';
-      history.slice(-80).forEach(item => {
-        const exprCell = document.createElement('div');
-        exprCell.textContent = item.expr;
-        exprCell.style.opacity = '0.85';
-        const resultCell = document.createElement('div');
-        if (resultMode === 'numeric') {
-          setPlainMathContent(resultCell, item.approx ?? '—');
-          resultCell.style.fontFamily = '"Fira Code", monospace';
-        } else {
-          renderSymbolicTextInto(resultCell, item.symbolic ?? '—', '—');
-          resultCell.style.fontFamily = 'inherit';
-        }
-        historyBody.appendChild(exprCell);
-        historyBody.appendChild(resultCell);
-      });
-      if (historyBody.childElementCount === 0) {
+      historyBody.replaceChildren();
+      history.forEach(appendHistoryEntry);
+      if (!history.length) {
         const placeholder = document.createElement('div');
         placeholder.textContent = uiText('history.empty', 'ここに計算履歴が表示されます。');
         placeholder.style.color = '#94a3b8';
         historyBody.appendChild(placeholder);
       }
+    }
+
+    function addHistory(entry){
+      if (!history.length) historyBody.replaceChildren();
+      history.push(entry);
+      if (history.length > HISTORY_LIMIT) {
+        history.shift();
+        historyBody.firstElementChild.remove();
+        historyBody.firstElementChild.remove();
+      }
+      appendHistoryEntry(entry);
+      latestHistoryEntry = entry;
     }
 
     function clearWorksheet(){
@@ -1928,91 +1907,77 @@
       notifyStatusKey('worksheetCleared', 'ワークシートをクリアしました。');
     }
 
-    function setResults(exact, approx){
-      if (!exactResultEl || !approxResultEl) return;
-      if (exact == null) {
-        setPlainMathContent(exactResultEl, '—');
-        setPlainMathContent(approxResultEl, '—');
-        delete exactResultEl.dataset.rawValue;
-        delete approxResultEl.dataset.rawValue;
-        approxRawValue = null;
-        approxManualText = null;
-        approxDigitsShown = DEFAULT_DECIMAL_DIGITS;
-        approxHasMoreDigits = false;
-        approxForceEllipsis = false;
-        latestHistoryEntry = null;
-        lastSymbolicRaw = null;
-        if (moreDigitsButton) moreDigitsButton.style.display = 'none';
-        updateResultDisplay();
-        return;
-      }
-      const symbolicText = exact ?? '—';
-      lastSymbolicRaw = symbolicText;
-      exactResultEl.dataset.rawValue = symbolicText;
-      renderSymbolicResult(symbolicText);
+    function setResults(symbolic, approx){
+      lastSymbolicRaw = symbolic;
       approxDigitsShown = DEFAULT_DECIMAL_DIGITS;
-      approxHasMoreDigits = false;
-      approxForceEllipsis = false;
-      if (typeof approx === 'string') {
-        approxManualText = approx ?? '—';
-        approxRawValue = null;
-      } else if (canUseDynamicDigits(approx)) {
-        approxManualText = null;
-        approxRawValue = approx;
-      } else {
-        approxManualText = formatApproxValue(approx);
-        approxRawValue = null;
-      }
-      updateResultDisplay();
+      latestHistoryEntry = null;
+      approxRawValue = canUseDynamicDigits(approx) ? approx : null;
+      approxManualText = symbolic != null && approxRawValue == null ? formatApproxValue(approx) : null;
+      if (symbolic == null) delete exactResultEl.dataset.rawValue;
+      else exactResultEl.dataset.rawValue = symbolic;
+      renderSymbolicResult(symbolic);
+      return updateApproxDisplay();
     }
 
-    function drawGraph(points, xRange, yRange){
+    function clearGraph(){
       const ctx = graphCanvas.getContext('2d');
       ctx.clearRect(0, 0, graphCanvas.width, graphCanvas.height);
-      const width = graphCanvas.width;
-      const height = graphCanvas.height;
       ctx.fillStyle = 'rgba(8,11,23,0.9)';
-      ctx.fillRect(0, 0, width, height);
+      ctx.fillRect(0, 0, graphCanvas.width, graphCanvas.height);
+      return ctx;
+    }
 
-      const xMin = xRange[0];
-      const xMax = xRange[1];
-      const yMin = yRange[0];
-      const yMax = yRange[1];
-
-      const xZero = (0 - xMin) / (xMax - xMin) * width;
-      const yZero = height - ((0 - yMin) / (yMax - yMin) * height);
+    function drawGraph(points, [xmin, xmax], [ymin, ymax]){
+      const ctx = clearGraph();
+      const { width, height } = graphCanvas;
+      const projectX = x => (x - xmin) / (xmax - xmin) * width;
+      // Normalizing overflow-sized spans avoids infinite pixel coordinates at finite extrema.
+      const yScale = Number.isFinite(ymax - ymin) ? 1 : Math.max(Math.abs(ymin), Math.abs(ymax));
+      const projectY = y => ymin === ymax ? height / 2 :
+        height * (1 - (y / yScale - ymin / yScale) / (ymax / yScale - ymin / yScale));
 
       ctx.strokeStyle = 'rgba(148,163,184,0.35)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(0, yZero);
-      ctx.lineTo(width, yZero);
-      ctx.moveTo(xZero, 0);
-      ctx.lineTo(xZero, height);
+      if (ymin <= 0 && ymax >= 0) {
+        const y = projectY(0);
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+      }
+      if (xmin <= 0 && xmax >= 0) {
+        const x = projectX(0);
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, height);
+      }
       ctx.stroke();
 
+      const isolated = [];
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      let newSegment = true;
-      for (const pt of points) {
-        if (!pt) {
-          newSegment = true;
-          continue;
-        }
-        const px = (pt.x - xMin) / (xMax - xMin) * width;
-        const py = height - ((pt.y - yMin) / (yMax - yMin) * height);
-        if (newSegment) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-        newSegment = false;
-      }
+      points.forEach((point, i) => {
+        if (!point) return;
+        const x = projectX(point.x);
+        const y = projectY(point.y);
+        if (!points[i-1] && !points[i+1]) isolated.push([x, y]);
+        else if (!points[i-1]) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
       ctx.stroke();
+
+      ctx.fillStyle = '#38bdf8';
+      for (const [x, y] of isolated) {
+        ctx.beginPath();
+        ctx.arc(x, y, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     const FRACTION_CHAR_MAP = {
       '½': '1/2', '⅓': '1/3', '⅔': '2/3', '¼': '1/4', '¾': '3/4',
       '⅕': '1/5', '⅖': '2/5', '⅗': '3/5', '⅘': '4/5',
-      '⅙': '1/6', '⅚': '5/6', '⅛': '1/8', '⅜': '3/8', '⅝': '5/8', '⅞': '7/8'
+      '⅙': '1/6', '⅚': '5/6', '⅐': '1/7', '⅛': '1/8', '⅜': '3/8', '⅝': '5/8', '⅞': '7/8',
+      '⅑': '1/9', '⅒': '1/10', '↉': '0/3'
     };
 
     const SUPERSCRIPT_DIGITS = {
@@ -2033,53 +1998,183 @@
       1.5056327351493116e-7
     ];
 
+    const NOTATION_ALIASES = new Map([
+      ['π', 'pi'], ['Π', 'pi'], ['ｅ', 'e'], ['ℯ', 'e'], ['φ', 'phi'], ['Φ', 'phi']
+    ]);
+    const ROOT_DEGREES = { '√': 2, '∛': 3, '∜': 4 };
+    const NOTATION_OPERATORS = new Map([
+      ['×', '*'], ['∙', '*'], ['·', '*'], ['÷', '/'], ['∕', '/'], ['⁄', '/'],
+      ['−', '-'], ['–', '-'], ['—', '-']
+    ]);
+    const IDENTIFIER_CONTINUATION = /[\p{L}\p{M}\p{Nd}_$]/u;
+    const IDENTIFIER_START = /[\p{L}_$]/u;
+    const NUMBER_TOKEN = /(?:\d+(?:\.(?![*/^])\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y;
+    const SUPERSCRIPT_TOKEN = /[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+/y;
+    const CLOSERS = { '(': ')', '[': ']', '{': '}' };
+
+    function tokenEndsValue(token){
+      return token && (['number', 'identifier', 'alias', 'fraction', 'literal', 'superscript'].includes(token.kind)
+        || /^[)\]}'!]$/.test(token.text));
+    }
+
+    function scanNotation(source, splitAliases){
+      const tokens = [];
+      const stack = [];
+      let i = 0;
+      let previous = null;
+      // Whitespace/comments are trivia, carried with each token rather than rewritten.
+      // Math.js still decides which expressions are valid and how operators bind.
+      while (i < source.length) {
+        const triviaStart = i;
+        while (i < source.length && (/\s/.test(source[i]) || source[i] === '#')) {
+          if (source[i] === '#') {
+            while (i < source.length && source[i] !== '\r' && source[i] !== '\n') i++;
+          } else i++;
+        }
+        const before = source.slice(triviaStart, i);
+        if (i === source.length) {
+          tokens.push({ before, text: '', kind: 'end' });
+          break;
+        }
+        const start = i;
+        const ch = String.fromCodePoint(source.codePointAt(i));
+        const alias = splitAliases && NOTATION_ALIASES.has(ch);
+        let kind = 'punctuation';
+        i += ch.length;
+        if (ch === '"' || (ch === "'" && (!tokenEndsValue(previous) || /[\r\n]/.test(before)))) {
+          kind = 'literal';
+          while (i < source.length) {
+            const next = source[i++];
+            if (next === '\\' && i < source.length) i++;
+            else if (next === ch) break;
+          }
+        } else if (alias) kind = 'alias';
+        else if (Object.hasOwn(FRACTION_CHAR_MAP, ch)) kind = 'fraction';
+        else if (Object.hasOwn(ROOT_DEGREES, ch)) kind = 'root';
+        else {
+          NUMBER_TOKEN.lastIndex = SUPERSCRIPT_TOKEN.lastIndex = start;
+          if (NUMBER_TOKEN.test(source)) {
+            kind = 'number';
+            i = NUMBER_TOKEN.lastIndex;
+          } else if (SUPERSCRIPT_TOKEN.test(source)) {
+            kind = 'superscript';
+            i = SUPERSCRIPT_TOKEN.lastIndex;
+          } else if (IDENTIFIER_START.test(ch)) {
+            kind = 'identifier';
+            while (i < source.length) {
+              const next = String.fromCodePoint(source.codePointAt(i));
+              if (!IDENTIFIER_CONTINUATION.test(next) || (splitAliases && NOTATION_ALIASES.has(next))) break;
+              i += next.length;
+            }
+          }
+        }
+        const token = { before, text: source.slice(start, i), kind, close: -1, comma: -1 };
+        if (Object.hasOwn(CLOSERS, token.text)) stack.push(tokens.length);
+        else if (/^[)\]}]$/.test(token.text)) {
+          const open = stack.pop();
+          if (open !== undefined && CLOSERS[tokens[open].text] === token.text) {
+            tokens[open].close = tokens.length;
+          } else stack.length = 0;
+        } else if (token.text === ',' && stack.length) {
+          const open = tokens[stack[stack.length - 1]];
+          open.comma = open.comma === -1 ? tokens.length : -2;
+        }
+        tokens.push(token);
+        previous = token;
+      }
+      return tokens;
+    }
+
     function convertPrettyToAscii(input){
       if (input == null) return '';
-      let expr = String(input);
-      expr = expr.replace(/\r/g, '');
-      Object.entries(FRACTION_CHAR_MAP).forEach(([char, value]) => {
-        expr = expr.split(char).join(value);
-      });
-      expr = expr.replace(/([A-Za-z0-9_\)\]])([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+)/g, (_, base, supers) => {
-        const digits = supers.split('').map(ch => SUPERSCRIPT_DIGITS[ch] ?? '').join('');
-        if (!digits) return base;
-        return base + '^' + (digits.length > 1 ? `(${digits})` : digits);
-      });
-      expr = expr.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]/g, ch => SUPERSCRIPT_DIGITS[ch] ?? '');
-      expr = expr
-        .replace(/[×∙·]/g, '*')
-        .replace(/[÷∕]/g, '/')
-        .replace(/[−–—]/g, '-')
-        .replace(/√\s*\(([^)]+)\)/g, 'sqrt($1)')
-        .replace(/√\s*([A-Za-z0-9_πΠｅℯφΦ\.]+)/g, 'sqrt($1)')
-        .replace(/∛\s*\(([^)]+)\)/g, 'nthRoot($1,3)')
-        .replace(/∛\s*([A-Za-z0-9_πΠｅℯφΦ\.]+)/g, 'nthRoot($1,3)')
-        .replace(/∜\s*\(([^)]+)\)/g, 'nthRoot($1,4)')
-        .replace(/∜\s*([A-Za-z0-9_πΠｅℯφΦ\.]+)/g, 'nthRoot($1,4)');
-      expr = expr.replace(/[πΠ]/g, 'pi');
-      expr = expr.replace(/[ｅℯ]/g, 'e');
-      expr = expr.replace(/[φΦ]/g, '(1+sqrt(5))/2');
-      expr = expr.replace(/\u2044/g, '/');
-      expr = expr.replace(/\s+/g, ' ');
-      return expr.trim();
+      const tokens = scanNotation(String(input), true);
+      const rendered = tokens.map(({ before, text }) => before + text);
+      // Process right to left so a bare nested radical already knows where its argument ends.
+      const rootEnds = new Map();
+      for (let i = tokens.length - 1; i >= 0; i--) {
+        const { before, text, kind } = tokens[i];
+        const prev = tokens[i - 1];
+        const next = tokens[i + 1];
+        if (kind === 'alias' && prev?.text !== '.') {
+          const alias = NOTATION_ALIASES.get(text);
+          const leftSpace = !before && ['identifier', 'alias', 'number'].includes(prev?.kind);
+          const rightSpace = !next?.before && ['identifier', 'number'].includes(next?.kind);
+          // Built-in constant followed by '(' is multiplication, not a function call.
+          rendered[i] = before + (leftSpace ? ' ' : '') + (next?.text === '(' ? `(${alias})` : alias)
+            + (rightSpace ? ' ' : '');
+        } else if (kind === 'fraction') {
+          // Adjacent integer + fraction is ambiguous (e.g. 1½). Do not silently multiply or merge digits.
+          if (!['number', 'identifier', 'alias', 'fraction'].includes(prev?.kind)) {
+            rendered[i] = before + `(${FRACTION_CHAR_MAP[text]})`;
+          }
+        } else if (kind === 'superscript') {
+          const exponent = Array.from(text, ch => SUPERSCRIPT_DIGITS[ch]).join('');
+          if (!before && tokenEndsValue(prev) && !['literal', 'superscript'].includes(prev.kind)
+              && (next?.kind !== 'number' || next.before) && /^[+-]?\d+$/.test(exponent)) {
+            rendered[i] = `^(${exponent})`;
+          }
+        } else if (kind === 'root' && next && !/[\r\n]/.test(next.before)) {
+          const degree = ROOT_DEGREES[text];
+          const fn = degree === 2 ? 'sqrt' : 'nthRoot';
+          const degreeArg = degree === 2 ? '' : ',' + degree;
+          // Keep identifier and radical tokens distinct without changing implicit multiplication precedence.
+          const leftSpace = !before && ['identifier', 'alias'].includes(prev?.kind) ? ' ' : '';
+          if (next.text === '(' && next.close !== -1) {
+            rendered[i] = before + leftSpace + fn;
+            const end = next.close;
+            if (degreeArg) rendered[end] = tokens[end].before + degreeArg + ')';
+            rootEnds.set(i, end);
+          } else {
+            let end = rootEnds.get(i + 1);
+            if (end === undefined && ['number', 'identifier', 'alias', 'fraction'].includes(next.kind)) {
+              end = i + 1;
+              if (next.kind === 'identifier' && tokens[i + 2]?.text === '(' && tokens[i + 2].close !== -1) {
+                end = tokens[i + 2].close;
+              }
+            }
+            if (end !== undefined) {
+              rendered[i] = before + leftSpace + fn + '(';
+              rendered[end] += degreeArg + ')';
+              rootEnds.set(i, end);
+            }
+          }
+        } else if (kind === 'punctuation' && NOTATION_OPERATORS.has(text)) {
+          rendered[i] = before + NOTATION_OPERATORS.get(text);
+        }
+      }
+      return rendered.join('').trim();
     }
 
     function beautifySymbols(value){
       if (value == null) return '';
-      let output = String(value);
-      output = output.replace(/nthRoot\(([^,]+),\s*2\)/g, '√($1)');
-      output = output.replace(/nthRoot\(([^,]+),\s*3\)/g, '∛($1)');
-      output = output.replace(/nthRoot\(([^,]+),\s*4\)/g, '∜($1)');
-      output = output.replace(/\bpi\b/g, 'π');
-      output = output.replace(/sqrt\(/g, '√(');
-      output = output.replace(/\bphi\b/g, 'φ');
-      output = output.replace(/\*/g, '·');
-      output = output.replace(/\s*\/\s*/g, '/');
-      return output;
+      const tokens = scanNotation(String(value), false);
+      const rendered = tokens.map(({ before, text }) => before + text);
+      for (let i = 0; i < tokens.length; i++) {
+        const { before, text, kind } = tokens[i];
+        const next = tokens[i + 1];
+        if (text === '*' && tokens[i - 1]?.text !== '.') {
+          rendered[i] = before + '·';
+        } else if (kind === 'identifier' && tokens[i - 1]?.text !== '.') {
+          if (text === 'sqrt' && next?.text === '(' && !/[\r\n]/.test(next.before)) {
+            rendered[i] = before + '√';
+          } else if (text === 'pi' && next?.text !== '(') {
+            rendered[i] = before + 'π';
+          } else if (text === 'phi' && next?.text !== '(') {
+            rendered[i] = before + 'φ';
+          } else if (text === 'nthRoot' && next?.text === '(' && !/[\r\n]/.test(next.before)
+              && next.comma >= 0 && next.close === next.comma + 2) {
+            const degree = tokens[next.comma + 1].text;
+            if ((degree === '3' || degree === '4') && !tokens.slice(next.comma, next.close).some(t => t.before.includes('#'))) {
+              rendered[i] = before + (degree === '3' ? '∛' : '∜');
+              rendered[next.comma] = rendered[next.comma + 1] = '';
+            }
+          }
+        }
+      }
+      return rendered.join('');
     }
 
     function convertAsciiToPretty(input){
-      if (input == null) return '';
       return beautifySymbols(input);
     }
 
@@ -2228,261 +2323,131 @@
     }
 
     function convertForNumeric(value){
-      if (value == null) return value;
-      if (!mathRef) return value;
-      if (mathRef.isFraction && mathRef.isFraction(value)) {
-        try { return numericMath?.bignumber ? numericMath.bignumber(value.valueOf()) : value.valueOf(); }
-        catch { return value.valueOf(); }
+      if (mathRef.isFraction(value)) {
+        return numericMath.divide(numericMath.bignumber(String(value.s * value.n)), numericMath.bignumber(String(value.d)));
       }
-      if (mathRef.isBigNumber && mathRef.isBigNumber(value)) {
-        try { return numericMath?.bignumber ? numericMath.bignumber(value.toString()) : value.toNumber(); }
-        catch { return value.toNumber(); }
+      if (mathRef.isBigNumber(value)) return numericMath.bignumber(value.toString());
+      if (mathRef.isMatrix(value)) return value.map(convertForNumeric);
+      if (mathRef.isUnit(value)) {
+        const copy = value.clone();
+        if (copy.value != null) copy.value = convertForNumeric(copy.value);
+        return copy;
       }
-      if (mathRef.isComplex && mathRef.isComplex(value)) {
-        const re = convertForNumeric(value.re);
-        const im = convertForNumeric(value.im);
-        if (numericMath && numericMath.complex) return numericMath.complex(re, im);
-        return { re, im };
+      if (Array.isArray(value)) return value.map(convertForNumeric);
+      if (value && Object.getPrototypeOf(value) === Object.prototype) {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, convertForNumeric(item)]));
       }
-      if (mathRef.isMatrix && mathRef.isMatrix(value)) {
-        return value.toArray().map(item => convertForNumeric(item));
-      }
-      if (mathRef.isUnit && mathRef.isUnit(value)) {
-        return typeof value.clone === 'function' ? value.clone() : value;
-      }
-      if (Array.isArray(value)) {
-        return value.map(item => convertForNumeric(item));
-      }
-      if (typeof value === 'object') {
-        return value;
-      }
-      if (numericMath?.bignumber && typeof value === 'number' && Number.isFinite(value)) {
-        try { return numericMath.bignumber(value); } catch { return value; }
-      }
+      // Do not promote ordinary Number values (e.g. numerical algorithms) to fake extra precision.
       return value;
     }
 
     function buildNumericScope(source){
-      const target = Object.create(null);
-      if (!source) return target;
-      Object.keys(source).forEach(key => {
-        target[key] = convertForNumeric(source[key]);
-      });
-      return target;
+      const pairs = typeof source?.entries === 'function' && typeof source?.get === 'function'
+        ? source.entries() : Object.entries(source || {});
+      return new Map(Array.from(pairs, ([key, value]) => [key, convertForNumeric(value)]));
     }
 
     function isMathNode(value){
       return Boolean(value && value.isNode === true);
     }
 
-    function unwrapRawArg(value, evalScope, { allowNode = false, flattenParenthesis = true, preserveSymbolName = false } = {}){
-      if (value == null) return value;
-      if (value && typeof value.isParenthesisNode === 'boolean' && value.isParenthesisNode && value.content && flattenParenthesis){
-        return unwrapRawArg(value.content, evalScope, { allowNode, flattenParenthesis });
+    function unwrapRawArg(value, evalScope, { allowNode = false, preserveSymbolName = false } = {}){
+      const flags = { allowNode, preserveSymbolName };
+      if (value?.isParenthesisNode) return unwrapRawArg(value.content, evalScope, flags);
+      if (value?.isArrayNode || Array.isArray(value)) {
+        return (value.items || value).map(item => unwrapRawArg(item, evalScope, flags));
       }
-      if (value && typeof value.isArrayNode === 'boolean' && value.isArrayNode && Array.isArray(value.items)){
-        return value.items.map(item => unwrapRawArg(item, evalScope, { allowNode, flattenParenthesis }));
+      if (value?.isConstantNode && typeof value.value === 'string') return value.value;
+      if (value?.isSymbolNode && preserveSymbolName) return value.name;
+      if (!isMathNode(value) || allowNode) return value;
+      try {
+        return value.evaluate(evalScope);
+      } catch (err) {
+        // Fraction and Number constants such as pi cannot always be mixed.
+        // Re-evaluate an argument (not the operation) in the numeric context.
+        if (!numericMath || !/Cannot implicitly convert/.test(err?.message || '')) throw err;
+        const numericArg = value.transform(numberConstantNode);
+        return numericMath.evaluate(numericArg.toString({ parenthesis: 'all' }), buildNumericScope(evalScope));
       }
-      if (Array.isArray(value)){
-        return value.map(item => unwrapRawArg(item, evalScope, { allowNode, flattenParenthesis }));
-      }
-      if (value && value.isSymbolNode && typeof value.name === 'string'){
-        if (preserveSymbolName) return value.name;
-        if (!allowNode && typeof value.evaluate === 'function'){
-          try { return value.evaluate(evalScope); } catch {}
-        }
-        return value.name;
-      }
-      if (isMathNode(value)){
-        if (allowNode) return value;
-        if (typeof value.evaluate === 'function'){
-          return value.evaluate(evalScope);
-        }
-      }
-      return value;
     }
 
     function buildEvalScope(rawScope){
-      const base = cloneScopePlain(scope);
-      if (rawScope && rawScope.constructor === Object) {
-        Object.assign(base, rawScope);
-      }
-      return base;
+      if (rawScope == null) return asCalculationScope(scope);
+      return asCalculationScope(rawScope);
     }
 
-    function evaluateNodeSafely(node, localScope){
-      if (!node || typeof node.evaluate !== 'function') return node;
-      try {
-        return node.evaluate(localScope);
-      } catch (err) {
-        if (numericMath && typeof node.toString === 'function') {
-          const exprText = node.toString({ parenthesis: 'auto' });
-          try {
-            const numericScope = buildNumericScope(localScope);
-            return numericMath.evaluate(exprText, numericScope);
-          } catch {}
-        }
-        throw err;
+    function asCalculationScope(source){
+      if (!source) return new Map();
+      if (typeof source.get === 'function' && typeof source.entries === 'function') {
+        const entries = source.entries();
+        if (typeof entries[Symbol.iterator] === 'function') return new Map(entries);
+        // math.js wraps expression scopes in a Map adapter with an
+        // iterator that has next() but is not itself iterable.
+        const copy = new Map();
+        for (let item = entries.next(); !item.done; item = entries.next()) copy.set(...item.value);
+        return copy;
       }
+      return new Map(Object.entries(source));
     }
 
     function formatApproxValue(value){
-      if (value == null) return 'null';
-      if (!numericMath) return beautifySymbols(String(value));
-      if (numericMath.isMatrix && numericMath.isMatrix(value)) {
-        return value.toString();
+      if (!numericMath) return String(value ?? '—');
+      if (numericMath.isFraction(value)) return formatApproxValue(convertForNumeric(value));
+      if (numericMath.isMatrix(value)) return formatApproxValue(value.toArray());
+      if (numericMath.isUnit(value)) return convertForNumeric(value).format({ precision: 14 });
+      if (Array.isArray(value)) return '[' + value.map(formatApproxValue).join(', ') + ']';
+      if (value && Object.getPrototypeOf(value) === Object.prototype) {
+        return '{' + Object.entries(value).map(([key,item]) => JSON.stringify(key) + ': ' + formatApproxValue(item)).join(', ') + '}';
       }
-      if (numericMath.isUnit && numericMath.isUnit(value)) {
-        return value.toString();
-      }
-      if (numericMath.isFraction && numericMath.isFraction(value)) {
-        return numericMath.format(value.valueOf(), { precision: 14 });
-      }
-      if (numericMath.isBigNumber && numericMath.isBigNumber(value)) {
-        return numericMath.format(value, { precision: 14 });
-      }
-      if (numericMath.isComplex && numericMath.isComplex(value)) {
-        const reNum = typeof value.re === 'number' ? value.re : numericMath.number ? numericMath.number(value.re) : Number(value.re);
-        const imNum = typeof value.im === 'number' ? value.im : numericMath.number ? numericMath.number(value.im) : Number(value.im);
-        const reStr = numericMath.format(reNum, { precision: 12 });
-        const imAbs = Math.abs(imNum);
-        if (imAbs < 1e-14) {
-          return reStr;
-        }
-        const imStr = numericMath.format(imAbs, { precision: 12 });
-        const sign = imNum >= 0 ? '+' : '−';
-        return `${reStr} ${sign} ${imStr}i`;
-      }
-      if (Array.isArray(value)) {
-        return `[${value.map(formatApproxValue).join(', ')}]`;
-      }
-      if (typeof value === 'number') {
-        return numericMath.format(value, { precision: 14 });
-      }
-      try {
-        return numericMath.format(value, { precision: 14 });
-      } catch {
-        return beautifySymbols(String(value));
-      }
+      if (typeof value === 'function') return value.syntax || value.name;
+      if (isMathNode(value)) return value.toString({ parenthesis:'auto' });
+      if (typeof value === 'string' || value == null) return String(value);
+      return numericMath.format(value, { precision: 14 });
     }
 
     function canUseDynamicDigits(value){
-      if (value == null || !numericMath) return false;
-      if (typeof value === 'number') return Number.isFinite(value);
-      if (math?.isFraction?.(value)) return true;
-      if (math?.isBigNumber?.(value)) return true;
-      if (numericMath.isBigNumber?.(value)) return true;
-      return false;
-    }
-
-    function coerceToBigNumber(value){
-      if (!numericMath) return null;
-      if (numericMath.isBigNumber?.(value)) return value;
-      if (math?.isBigNumber?.(value)) {
-        try { return numericMath.bignumber(value.toNumber()); } catch { return null; }
-      }
-      if (math?.isFraction?.(value)) {
-        try { return numericMath.bignumber(value.valueOf()); } catch { return null; }
-      }
-      if (typeof value === 'number') {
-        if (!Number.isFinite(value)) return null;
-        try { return numericMath.bignumber(value); } catch { return null; }
-      }
-      return null;
-    }
-
-    function normalizeFixedDecimal(str){
-      if (typeof str !== 'string') return str;
-      if (!str.includes('.')) return str;
-      let cleaned = str.replace(/(\.\d*?[1-9])0+$/, '$1');
-      cleaned = cleaned.replace(/\.0+$/, '');
-      return cleaned;
+      return !!numericMath && (mathRef.isFraction(value) ||
+        (numericMath.isBigNumber(value) && value.isFinite()));
     }
 
     function formatDecimalWithDigits(value, digits){
-      const bn = coerceToBigNumber(value);
-      if (!bn) return null;
-      const precision = Math.max(1, Math.min(MAX_DECIMAL_DIGITS, Math.max(digits | 0, 1)));
-      const options = { notation: 'fixed', precision, lowerExp: -200, upperExp: 200 };
-      try {
-        return normalizeFixedDecimal(numericMath.format(bn, options));
-      } catch (err) {
-        try {
-          return normalizeFixedDecimal(numericMath.format(bn, { precision }));
-        } catch {
-          return null;
-        }
-      }
-    }
-
-    function computeApproxDisplay(value, digits){
-      const base = formatDecimalWithDigits(value, digits);
-      if (!base) {
-        return { baseText: formatApproxValue(value), hasMore: false, hasDecimal: false, fractionLength: 0 };
-      }
-      let hasMore = false;
-      if (digits < MAX_DECIMAL_DIGITS) {
-        const extended = formatDecimalWithDigits(value, Math.min(MAX_DECIMAL_DIGITS, digits + DECIMAL_DIGIT_STEP));
-        hasMore = !!extended && extended !== base;
-      }
-      const hasDecimal = base.includes('.');
-      return { baseText: base, hasMore, hasDecimal };
+      const number = mathRef.isFraction(value) ? convertForNumeric(value) : value;
+      const absolute = number.abs();
+      // Large exponents would allocate enormous fixed-format strings; keep them in scientific form.
+      const fixed = absolute.isZero() || (absolute.gte('1e-6') && absolute.lt('1e30'));
+      const text = fixed ? number.toFixed(digits) : number.toExponential(digits);
+      const [mantissa, exponent] = text.split('e');
+      const trimmed = mantissa.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1');
+      return exponent == null ? trimmed : trimmed + 'e' + exponent;
     }
 
     function updateApproxDisplay(){
-      if (!approxResultEl) return;
-      if (approxManualText != null) {
-        approxResultEl.textContent = approxManualText;
-        approxResultEl.dataset.rawValue = approxManualText;
-        approxHasMoreDigits = false;
-        if (moreDigitsButton) moreDigitsButton.style.display = 'none';
-        return;
+      if (!approxResultEl) return '';
+      let text = approxManualText ?? '—';
+      let canIncrease = false;
+      if (approxRawValue != null) {
+        text = formatDecimalWithDigits(approxRawValue, approxDigitsShown);
+        const finest = formatDecimalWithDigits(approxRawValue, MAX_DECIMAL_DIGITS);
+        canIncrease = approxDigitsShown < MAX_DECIMAL_DIGITS && finest !== text;
       }
-      if (approxRawValue == null) {
-        approxResultEl.textContent = '—';
-        approxResultEl.dataset.rawValue = '—';
-        approxHasMoreDigits = false;
-        if (moreDigitsButton) moreDigitsButton.style.display = 'none';
-        return;
-      }
-      const digits = Math.max(DEFAULT_DECIMAL_DIGITS, Math.min(MAX_DECIMAL_DIGITS, approxDigitsShown | 0));
-      const { baseText, hasMore, hasDecimal } = computeApproxDisplay(approxRawValue, digits);
-      const canIncreaseDigits = digits < MAX_DECIMAL_DIGITS;
-      if (hasMore) approxForceEllipsis = true;
-      const showEllipsis = hasMore || (approxForceEllipsis && hasDecimal);
-      const displayText = showEllipsis ? `${baseText}...` : baseText;
-      approxResultEl.textContent = displayText;
-      approxResultEl.dataset.rawValue = displayText;
-      approxHasMoreDigits = hasMore || canIncreaseDigits;
-      if (moreDigitsButton) {
-        if (resultMode === 'numeric' && canIncreaseDigits) {
-          moreDigitsButton.style.display = 'inline-flex';
-          moreDigitsButton.disabled = false;
-        } else {
-          moreDigitsButton.style.display = 'none';
-        }
-      }
+      approxResultEl.textContent = canIncrease ? text + '...' : text;
+      if (lastSymbolicRaw == null) delete approxResultEl.dataset.rawValue;
+      else approxResultEl.dataset.rawValue = text;
+      if (moreDigitsButton) moreDigitsButton.style.display = resultMode === 'numeric' && canIncrease ? 'inline-flex' : 'none';
+      return text;
     }
 
-    function toNumber(value){
-      if (mathRef && mathRef.isUnit && mathRef.isUnit(value)) {
-        const json = typeof value.toJSON === 'function' ? value.toJSON() : null;
-        if (json && json.unit) {
-          try {
-            return ensureFiniteNumber(value.toNumber(json.unit));
-          } catch {}
-        }
-        if (typeof value.toSI === 'function') {
-          const si = value.toSI();
-          if (si && typeof si.valueOf === 'function') {
-            return ensureFiniteNumber(si.valueOf());
-          }
-        }
-        const err = new Error(errorText('graphUnitsUnsupported', '単位付きの値はグラフ化できません。'));
-        err.code = 'UNIT';
-        throw err;
+    function graphSample(value){
+      if (mathRef.isUnit(value)) return 'units';
+      if (mathRef.isMatrix(value) || Array.isArray(value)) return 'composite';
+      if (mathRef.isComplex(value)) {
+        if (value.im !== 0) return 'complex';
+        value = value.re;
       }
-      return ensureFiniteNumber(value);
+      if (mathRef.isBigNumber(value)) value = value.toNumber();
+      else if (mathRef.isFraction(value)) value = value.valueOf();
+      if (typeof value !== 'number') return 'nonNumeric';
+      return Number.isFinite(value) ? value : 'nonFinite';
     }
 
     function formatValue(value){
@@ -2509,712 +2474,731 @@
       if (Array.isArray(value)) {
         return `[${value.map(formatValue).join(', ')}]`;
       }
+      if (isMathNode(value)) return beautifySymbols(value.toString({ parenthesis: 'auto' }));
+      if (typeof value === 'function') return value.syntax || value.name;
       if (typeof value === 'object' && value !== null) {
-        return beautifySymbols(JSON.stringify(value));
+        return '{' + Object.entries(value).map(([key,item]) => JSON.stringify(key) + ': ' + formatValue(item)).join(', ') + '}';
       }
       return beautifySymbols(String(value));
     }
 
-    function computeTetration(base, height){
-      const b = Number(math ? math.number(base) : Number(base));
-      const h = Number(math ? math.number(height) : Number(height));
-      if (!Number.isFinite(b) || !Number.isFinite(h)) {
-        throw new Error(errorText('tetraRealOnly', 'tetra は実数引数にのみ対応します。'));
-      }
-      if (h === 0) return 1;
-      if (h < 0) {
-        return 1 / computeTetration(b, -h);
-      }
-      const integerPart = Math.floor(h);
-      const fracPart = h - integerPart;
-      let current;
-      if (integerPart === 0) {
-        current = 1;
-      } else {
-        current = b;
-        for (let i = 1; i < integerPart; i++) {
-          current = Math.pow(b, current);
-          if (!Number.isFinite(current)) break;
+    function powerWithinExactLimit(base, exponent){
+      let value = 1n;
+      let power = base;
+      let remaining = exponent;
+      while (remaining > 0n) {
+        if (power >= EXACT_MAGNITUDE_LIMIT) throw exactLimitError();
+        if (remaining & 1n) {
+          value *= power;
+          if (value >= EXACT_MAGNITUDE_LIMIT) throw exactLimitError();
         }
+        remaining >>= 1n;
+        if (remaining) power *= power;
       }
-      if (fracPart === 0 || !Number.isFinite(current)) return current;
-      const next = Math.pow(b, current);
-      if (!Number.isFinite(next) || current <= 0 || next <= 0) {
-        return current + (next - current) * fracPart;
+      return value;
+    }
+
+    function computeTetration(base, height){
+      const baseRatio = exactRational(base);
+      const heightRatio = exactRational(height);
+      if (!baseRatio || !heightRatio || baseRatio[0] < 0n) {
+        throw new Error(errorText('tetraDomain', 'tetra の底は 0 以上の有限実数、高さは有限実数を指定してください。'));
       }
-      const logInterp = Math.exp(Math.log(current) * (1 - fracPart) + Math.log(next) * fracPart);
-      return logInterp;
+      const [bNum, bDen] = baseRatio;
+      const [hNum, hDen] = heightRatio;
+      if (hNum === 0n || bNum === bDen) return [1n, 1n];
+      const absHeight = hNum < 0n ? -hNum : hNum;
+      if (absHeight > EXACT_FACTOR_LIMIT * hDen) throw exactLimitError();
+      if (absHeight % hDen === 0n && bNum % bDen === 0n) {
+        const iterations = Number(absHeight / hDen);
+        const integerBase = bNum / bDen;
+        let integer = 1n;
+        for (let i = 0; i < iterations; i++) integer = powerWithinExactLimit(integerBase, integer);
+        if (hNum >= 0n) return [integer, 1n];
+        if (integer > 0n) return [1n, integer];
+        throw new Error(errorText('tetraReciprocal', '底が 0 の負の高さで逆数が定義できません。'));
+      }
+      if (bNum === 0n) {
+        throw new Error(errorText('tetraZeroHeight', '底が 0 のとき高さは整数を指定してください。'));
+      }
+
+      // For non-integer towers, interpolate linearly in log space between the
+      // adjacent integer heights. Work in logs until the final approximation.
+      const b = Math.log(ensureFiniteNumber(base));
+      const whole = Number(absHeight / hDen);
+      const fraction = Number(numericMath.divide(
+        numericMath.bignumber(String(absHeight % hDen)), numericMath.bignumber(String(hDen))
+      ));
+      let logarithm = 0;
+      for (let i = 0; i < whole && Number.isFinite(logarithm); i++) logarithm = b * Math.exp(logarithm);
+      if (fraction > 0) logarithm += (b * Math.exp(logarithm) - logarithm) * fraction;
+      const result = Math.exp(hNum < 0n ? -logarithm : logarithm);
+      if (result === 0 || !Number.isFinite(result)) {
+        throw new Error(errorText('tetraNumericalLimit', 'この非整数テトレーションは数値近似の範囲外です。'));
+      }
+      return result;
     }
 
     function computeSlog(base, value){
-      const b = Number(math ? math.number(base) : Number(base));
-      const v = Number(math ? math.number(value) : Number(value));
-      if (!Number.isFinite(b) || !Number.isFinite(v) || b <= 0) {
-        throw new Error(errorText('slogPositiveBase', 'slog は正の底と実数値に対応します。'));
+      const toLog = input => {
+        const ratio = exactRational(input);
+        if (!ratio || ratio[0] <= 0n) {
+          throw new Error(errorText('slogDomain', 'slog の底と値は正の有限実数を指定してください。'));
+        }
+        return numericMath.log(numericMath.divide(
+          numericMath.bignumber(String(ratio[0])), numericMath.bignumber(String(ratio[1]))
+        )).toNumber();
+      };
+      const step = toLog(base);
+      if (!(step > 1 / Math.E)) {
+        throw new Error(errorText('slogBaseLimit', 'この slog は底が e^(1/e) より大きい範囲に対応しています。'));
       }
-      if (Math.abs(b - 1) < 1e-8) {
-        throw new Error(errorText('slogBaseSeparated', 'slog の底は 1 から十分に離れた値を指定してください。'));
+      const logValue = toLog(value);
+      const magnitude = Math.abs(logValue);
+      if (magnitude === 0) return 0;
+      let lower = 0;
+      for (let i = 0; i < EXACT_FACTOR_LIMIT; i++) {
+        const upper = step * Math.exp(lower);
+        if (upper <= lower) break;
+        if (magnitude <= upper) {
+          const height = i + (magnitude - lower) / (upper - lower);
+          return logValue < 0 ? -height : height;
+        }
+        lower = upper;
       }
-      if (v <= 0) return NaN;
-      if (v === 1) return 0;
-      let height = 0;
-      let current = v;
-      const limit = 64;
-      while (current > Math.E && height < limit) {
-        current = Math.log(current) / Math.log(b);
-        height += 1;
-      }
-      if (current <= 0) return height;
-      const frac = Math.log(current) / Math.log(b);
-      return height + frac;
+      throw new Error(errorText('slogConvergence', 'slog の高さを計算の上限内で特定できません。'));
     }
 
-    function computeTaylorSeries(expr, variable = 'x', order = 5, center = 0){
-      const varName = String(variable);
-      const n = Math.max(0, Math.min(32, Math.floor(order)));
-      const a = Number(center);
-      const expression = compileExpression(expr);
-      let derivative = expression;
-      const baseScope = cloneScope(scope);
-      baseScope[varName] = a;
-      const terms = [];
-      for (let k = 0; k <= n; k++) {
-        const value = ensureFiniteNumber(derivative.evaluate(baseScope));
-        const coeff = value / math.factorial(k);
-        terms.push({ k, coeff });
-        derivative = math.derivative(derivative, varName);
+    const angleInputFunctions = new Set([
+      'sin', 'cos', 'tan', 'sinh', 'cosh', 'tanh', 'csc', 'sec', 'cot'
+    ]);
+    const angleOutputFunctions = new Set([
+      'asin', 'acos', 'atan', 'asinh', 'acosh', 'atanh', 'acsc', 'asec', 'acot'
+    ]);
+
+    function parseCalculationExpression(expr, engine = math){
+      if (isMathNode(expr)) return expr;
+      if (typeof expr === 'string' && expr.trim()) return engine.parse(expr);
+      if (typeof expr === 'number' || mathRef.isFraction(expr) || mathRef.isBigNumber(expr)) {
+        return new mathRef.ConstantNode(expr);
       }
-      const formattedTerms = terms.map(term => {
-        const coeffStr = math.format(term.coeff, { precision: 12 });
-        if (term.k === 0) return coeffStr;
-        const base = a === 0 ? varName : `(${varName} - (${math.format(a, { precision: 12 })}))`;
-        const power = term.k === 1 ? '' : `^${term.k}`;
-        return `${coeffStr} * ${base}${power}`;
+      throw new Error(errorText('expressionParse', '式を解釈できませんでした。文字列または math.js のノードを渡してください。'));
+    }
+
+    function normalizeEquation(expr, engine){
+      // math.js parses "=" as assignment, not equality. A quoted equation
+      // can use "=" with any expression on the left.
+      if (typeof expr === 'string') {
+        const sides = expr.split(/(?<![!<>=])=(?!=)/);
+        if (sides.length === 2 && sides.every(side => side.trim())) {
+          return engine.parse(`(${sides[0]}) - (${sides[1]})`);
+        }
+      }
+      const node = parseCalculationExpression(expr, engine);
+      const subtract = (left, right) => new mathRef.OperatorNode('-', 'subtract', [left, right]);
+      if (node.isOperatorNode && node.op === '==') return subtract(...node.args);
+      if (node.isAssignmentNode && node.object?.isSymbolNode && !node.index) {
+        return subtract(node.object, node.value);
+      }
+      if (node.isFunctionAssignmentNode) {
+        return subtract(
+          new mathRef.FunctionNode(node.name, node.params.map(name => new mathRef.SymbolNode(name))),
+          node.expr);
+      }
+      return node;
+    }
+
+    function calculationVariable(value = 'x'){
+      if (typeof value === 'string') {
+        const parsed = mathRef.parse(value);
+        if (parsed.isSymbolNode) return parsed.name;
+      }
+      throw new Error(errorText('calculusVariable', '変数名を1つ指定してください。'));
+    }
+
+    function finiteReal(value){
+      if (typeof value !== 'number' && !mathRef.isBigNumber(value) && !mathRef.isFraction(value)) {
+        throw new Error(errorText('calculusReal', '有限の実数を指定してください。'));
+      }
+      const number = ensureFiniteNumber(value);
+      if (!Number.isFinite(number)) throw new Error(errorText('notFinite', '有限の数値ではありません。'));
+      return number;
+    }
+
+    function numericOption(options, key, fallback, { min = Number.MIN_VALUE, max = Infinity, integer = false } = {}){
+      if (options == null) options = {};
+      if (Object.getPrototypeOf(Object(options)) !== Object.prototype && Object.getPrototypeOf(Object(options)) !== null) {
+        throw new Error(errorText('calculusOptions', 'オプションはオブジェクトで指定してください。'));
+      }
+      const val = options[key] === undefined ? fallback : finiteReal(options[key]);
+      if (val < min || val > max || (integer && !Number.isInteger(val))) {
+        throw new Error(errorText('calculusOptionRange', 'オプション ${key} の値が範囲外です。', { key }));
+      }
+      return val;
+    }
+
+    function simplifySymbolic(node, substitutions = {}){
+      // Do not apply the stock power-combining/distribution rules: e.g.
+      // (x^2)^0.5 is |x| on the reals, not x. Retain variable quotients.
+      const rules = mathRef.simplify.rules.filter(rule => typeof rule === 'function');
+      return mathRef.simplify(node, [...rules, 'n+n -> 2*n', 'n*n -> n^2'], substitutions, {
+        context: mathRef.simplify.realContext,
+        exactFractions: true
       });
-      return formattedTerms.join(' + ');
+    }
+
+    function numberConstantNode(node){
+      if (node.isConstantNode && (mathRef.isFraction(node.value) || mathRef.isBigNumber(node.value))) {
+        return new mathRef.ParenthesisNode(new mathRef.ConstantNode(finiteReal(node.value)));
+      }
+      return node;
+    }
+
+    function visitCalculationExpression(node, engine, compileNumerically, rejectDegrees = false){
+      const mapNode = (part) => {
+        if (part.isAssignmentNode || part.isFunctionAssignmentNode || part.isBlockNode) {
+          throw new Error(errorText('calculusExpressionOnly', '微積分や求根では代入を含まない式を指定してください。'));
+        }
+        const child = compileNumerically ? numberConstantNode(part.map(mapNode)) : part.map(mapNode);
+        if (!child.isFunctionNode) return child;
+        if (child.name === 'ln') return new mathRef.FunctionNode('log', child.args);
+        if (radianMode || (!compileNumerically && !rejectDegrees)) return child;
+        const angleIn = angleInputFunctions.has(child.name);
+        const angleOut = angleOutputFunctions.has(child.name);
+        if (!angleIn && !angleOut) return child;
+        if (rejectDegrees) {
+          throw new Error(errorText('calculusSymbolicDegrees', '度モードの三角・双曲線関数は記号微積分に対応していません。ラジアンに切り替えてください。'));
+        }
+        const mul = (left, right) => new mathRef.OperatorNode('*', 'multiply', [left, right]);
+        if (angleIn) return new mathRef.FunctionNode(child.fn, [mul(child.args[0], engine.parse('pi / 180')), ...child.args.slice(1)]);
+        return mul(child, engine.parse('180 / pi'));
+      };
+      const mapped = mapNode(node);
+      // Compile numerical work in the Number engine. Convert Fraction
+      // constants before printing to preserve precedence (x^(1/2), not x^1/2).
+      return compileNumerically ? engine.parse(mapped.toString({ parenthesis: 'all' })) : mapped;
+    }
+
+    function differentiateNode(node, variable){
+      return simplifySymbolic(mathRef.derivative(node, variable, { simplify: false }));
+    }
+
+    function symbolicDerivative(expr, variable){
+      const node = visitCalculationExpression(parseCalculationExpression(expr), mathRef, false, true);
+      return differentiateNode(node, calculationVariable(variable));
+    }
+
+    function calculationNumberScope(rawScope){
+      function convert(value){
+        if (mathRef.isFraction(value) || mathRef.isBigNumber(value)) return finiteReal(value);
+        if (mathRef.isMatrix(value)) return convert(value.toArray());
+        if (Array.isArray(value)) return value.map(convert);
+        return value;
+      }
+      return new Map([...asCalculationScope(rawScope)].map(([key, value]) => [key, convert(value)]));
+    }
+
+    function numericExpression(expr, equation, variables, rawScope){
+      const original = equation ? normalizeEquation(expr, numericMath) : parseCalculationExpression(expr, numericMath);
+      const fixed = preciseCalculationScope(rawScope);
+      variables.forEach(name => fixed.delete(name));
+      function fold(part){
+        if (part.isSymbolNode && mathRef.isBigNumber(fixed.get(part.name))) {
+          return new mathRef.ConstantNode(fixed.get(part.name));
+        }
+        if (part.isConstantNode && mathRef.isFraction(part.value)) {
+          return new mathRef.ConstantNode(numericMath.evaluate(part.value.toFraction()));
+        }
+        const node = part.map(fold);
+        if (node.isParenthesisNode && node.content.isConstantNode) return node.content;
+        const foldableArithmetic = ['add', 'subtract', 'multiply', 'divide', 'unaryMinus', 'unaryPlus'];
+        if (node.isOperatorNode
+            && (foldableArithmetic.includes(node.fn) || (node.fn === 'pow'
+              && node.args[1].isConstantNode && Number.isInteger(Number(node.args[1].value))
+              && Math.abs(Number(node.args[1].value)) <= 128))
+            && node.args.every(arg => arg.isConstantNode && (mathRef.isBigNumber(arg.value) || typeof arg.value === 'number'))) {
+          const value = numericMath[node.fn](...node.args.map(arg => arg.value));
+          if (mathRef.isBigNumber(value) && value.isFinite()) return new mathRef.ConstantNode(value);
+        }
+        return node;
+      }
+      return { original, binary: visitCalculationExpression(fold(original), mathRef, true) };
+    }
+
+    function preciseConstantNode(node){
+      if (node.isConstantNode && mathRef.isFraction(node.value)) {
+        // toString() alone prints a Fraction as n/d without parentheses
+        // even as an exponent. Parse the exact ratio in a grouped node.
+        return new mathRef.ParenthesisNode(numericMath.parse(node.value.toFraction()));
+      }
+      return node;
+    }
+
+    function preciseCalculationScope(rawScope){
+      function convert(value){
+        if (mathRef.isFraction(value)) {
+          return numericMath.evaluate(value.toFraction());
+        }
+        if (mathRef.isBigNumber(value)) return value;
+        if (mathRef.isMatrix(value)) return value.map(convert);
+        if (Array.isArray(value)) return value.map(convert);
+        if (typeof value === 'number' && Number.isFinite(value)) return numericMath.bignumber(value);
+        return value;
+      }
+      return new Map([...asCalculationScope(rawScope)].map(([key, value]) => [key, convert(value)]));
+    }
+
+    function preciseEvaluator(node, variables, rawScope){
+      const preciseScope = preciseCalculationScope(rawScope);
+      const source = node.transform(preciseConstantNode);
+      const compiled = numericMath.parse(source.toString({ parenthesis: 'all' })).compile();
+      return (values) => {
+        variables.forEach((name, i) => preciseScope.set(name, numericMath.bignumber(values[i])));
+        const value = compiled.evaluate(preciseScope);
+        const number = finiteReal(value);
+        if (number === 0 && mathRef.isBigNumber(value) && !value.isZero()) {
+          throw new Error(errorText('calculusCoordinatePrecision', '積分範囲や初期値を数値計算の精度で区別できません。尺度を変更してください。'));
+        }
+        return number;
+      };
+    }
+
+    function hasLargeOperands(node, variables, rawScope, limit = Number.MAX_SAFE_INTEGER){
+      const bindings = asCalculationScope(rawScope);
+      return node.filter(part => {
+        const value = part.isConstantNode ? part.value
+          : part.isSymbolNode && !variables.includes(part.name) ? bindings.get(part.name) : undefined;
+        return (typeof value === 'number' || mathRef.isBigNumber(value) || mathRef.isFraction(value))
+          && Math.abs(Number(value)) > limit;
+      }).length > 0;
+    }
+
+    function safeCoordinate(value){
+      const number = finiteReal(value);
+      const exact = mathRef.isFraction(value) ? numericMath.evaluate(value.toFraction()) : value;
+      if (mathRef.isBigNumber(exact) && (
+        (number === 0 && !exact.isZero()) ||
+        (Math.abs(number) > Number.MAX_SAFE_INTEGER && !exact.eq(numericMath.bignumber(number)))
+      )) {
+        throw new Error(errorText('calculusCoordinatePrecision', '積分範囲や初期値を数値計算の精度で区別できません。尺度を変更してください。'));
+      }
+      return number;
+    }
+
+    function computeTaylorSeries(expr, variable = 'x', order = 5, center = 0, rawScope){
+      const varName = calculationVariable(variable);
+      const n = numericOption({ order }, 'order', 5, { min: 0, max: 32, integer: true });
+      const a = safeCoordinate(center);
+      const baseScope = calculationNumberScope(rawScope);
+      baseScope.set(varName, a);
+      const terms = [];
+      const { original, binary } = numericExpression(expr, false, [varName], rawScope);
+      if (n > 0 && hasLargeOperands(original, [varName], rawScope)) {
+        throw new Error(errorText('calculusDerivativePrecision', '導関数の精度を確保できません。式や変数の尺度を変更してください。'));
+      }
+      let derivative = binary;
+      let factorial = 1;
+      for (let k = 0; k <= n; k++) {
+        const value = k === 0
+          ? preciseEvaluator(original, [varName], rawScope)([a])
+          : finiteReal(derivative.evaluate(baseScope));
+        const coeff = value / factorial;
+        const coeffStr = mathRef.format(coeff, { precision: 12 });
+        const base = a === 0 ? varName : `(${varName} - (${mathRef.format(a, { precision: 12 })}))`;
+        terms.push(k === 0 ? coeffStr : `${coeffStr} * ${base}${k === 1 ? '' : `^${k}`}`);
+        if (k < n) {
+          derivative = differentiateNode(derivative, varName);
+          factorial *= k + 1;
+        }
+      }
+      return terms.join(' + ');
     }
 
     function adaptiveSimpson(fn, a, b, eps, maxDepth){
-      const f = fn;
-      function simpson(l, r){
-        const m = (l + r) / 2;
-        return (r - l) / 6 * (f(l) + 4 * f(m) + f(r));
+      const midpoint = (l, r) => l / 2 + r / 2;
+      const simpson = (l, r, fl, fm, fr) => (r - l) / 6 * (fl + 4 * fm + fr);
+      const notConverged = () => new Error(errorText('integralNotConverged',
+        '指定の誤差内に積分が収束しませんでした。区間内に特異点がないか確認してください。'));
+      let evaluations = 0;
+      let errorEstimate = 0;
+      function sample(x){
+        if (++evaluations > 32768) throw notConverged();
+        return fn(x);
       }
-      function recurse(l, r, epsLocal, whole, depth){
-        const m = (l + r) / 2;
-        const left = simpson(l, m);
-        const right = simpson(m, r);
+      function refine(l, r, fl, fm, fr, whole, epsLocal, depth){
+        const m = midpoint(l, r);
+        if (m === l || m === r) throw notConverged();
+        const f1 = sample(midpoint(l, m));
+        const f2 = sample(midpoint(m, r));
+        const left = simpson(l, m, fl, f1, fm);
+        const right = simpson(m, r, fm, f2, fr);
         const delta = left + right - whole;
-        if (depth <= 0 || Math.abs(delta) < 15 * epsLocal) {
+        if (!Number.isFinite(delta)) throw notConverged();
+        if (Math.abs(delta) <= 15 * epsLocal || depth <= 0) {
+          // A panel can spend more than its share if other panels are
+          // easier. The requested tolerance still applies to the total.
+          errorEstimate += Math.abs(delta) / 15;
+          if (errorEstimate > eps) throw notConverged();
           return left + right + delta / 15;
         }
-        return recurse(l, m, epsLocal / 2, left, depth - 1) + recurse(m, r, epsLocal / 2, right, depth - 1);
+        return refine(l, m, fl, f1, fm, left, epsLocal / 2, depth - 1)
+          + refine(m, r, fm, f2, fr, right, epsLocal / 2, depth - 1);
       }
-      const initial = simpson(a, b);
-      return recurse(a, b, eps, initial, maxDepth);
+      // Several unequal panels prevent a periodic integrand from looking
+      // constant merely because the first Simpson stencil hits one phase.
+      const panels = 8;
+      let left = a, fl = sample(a), sum = 0;
+      for (let i = 1; i <= panels; i++) {
+        const right = i === panels ? b : a + (b - a) * (i / panels) ** 1.125;
+        const fm = sample(midpoint(left, right)), fr = sample(right);
+        sum += refine(left, right, fl, fm, fr, simpson(left, right, fl, fm, fr), eps / panels, maxDepth);
+        left = right;
+        fl = fr;
+      }
+      return finiteReal(sum);
     }
 
-    function normalizeVariableName(variable){
-      if (variable == null) return 'x';
-      if (typeof variable === 'string') return variable;
-      if (mathRef?.isSymbolNode?.(variable) || math?.isSymbolNode?.(variable)) {
-        return variable.name;
+    function numericIntegrate(expr, variable, lower, upper, options, rawScope){
+      const varName = calculationVariable(variable);
+      const a = safeCoordinate(lower);
+      const b = safeCoordinate(upper);
+      const tol = numericOption(options, 'tolerance', 1e-8);
+      const depth = numericOption(options, 'maxDepth', 10, { min: 0, max: 16, integer: true });
+      if (!Number.isFinite(b - a)) throw new Error(errorText('integralRange', '積分範囲は有限の実数で指定してください。'));
+      const { original, binary } = numericExpression(expr, false, [varName], rawScope);
+      if (a === b) return 0;
+      // Constant arithmetic should not lose low-order terms before sampling.
+      const independentArithmetic = original.filter(part => part.isFunctionNode
+        || (part.isSymbolNode && part.name === varName)).length === 0;
+      if (independentArithmetic) return finiteReal(preciseEvaluator(original, [varName], rawScope)([a]) * (b - a));
+      let at;
+      const limit = Math.min(Number.MAX_SAFE_INTEGER, tol / Number.EPSILON);
+      if ([original, binary].some(node => hasLargeOperands(node, [varName], rawScope, limit))) {
+        const evaluate = preciseEvaluator(original, [varName], rawScope);
+        at = x => evaluate([x]);
+      } else {
+        const compiled = binary.compile();
+        const baseScope = calculationNumberScope(rawScope);
+        at = x => {
+          baseScope.set(varName, x);
+          return finiteReal(compiled.evaluate(baseScope));
+        };
       }
-      if (variable && typeof variable.name === 'string') {
-        return variable.name;
-      }
-      if (variable && typeof variable.evaluate === 'function') {
-        try {
-          const evaluated = variable.evaluate(scope);
-          if (typeof evaluated === 'string') {
-            return evaluated;
-          }
-        } catch {}
-      }
-      return String(variable);
+      return a < b ? adaptiveSimpson(at, a, b, tol, depth) : -adaptiveSimpson(at, b, a, tol, depth);
     }
 
-    function evaluateMathArgument(arg){
-      if (arg == null) return arg;
-      if (mathRef?.isNode?.(arg) || math?.isNode?.(arg)) {
-        try { return arg.evaluate(scope); } catch {}
-      }
-      if (arg && typeof arg.evaluate === 'function') {
-        try { return arg.evaluate(scope); } catch {}
-      }
-      return arg;
-    }
-
-    function nodeToAscii(node){
-      if (!node) return '';
-      if (typeof node.toString === 'function') {
-        try { return node.toString({ parenthesis: 'auto' }); }
-        catch { return String(node); }
-      }
-      return String(node);
-    }
-
-    function nodeDependsOnVariable(node, variable){
-      if (!node) return false;
-      if (math?.isSymbolNode?.(node) || mathRef?.isSymbolNode?.(node)) {
-        return node.name === variable;
-      }
-      if (math?.isConstantNode?.(node) || mathRef?.isConstantNode?.(node)) {
-        return false;
-      }
-      if (math?.isParenthesisNode?.(node) || mathRef?.isParenthesisNode?.(node)) {
-        return nodeDependsOnVariable(node.content, variable);
-      }
-      if (Array.isArray(node.args)) {
-        return node.args.some(child => nodeDependsOnVariable(child, variable));
-      }
-      if (node.content) {
-        return nodeDependsOnVariable(node.content, variable);
-      }
-      return false;
-    }
-
-    function tryEvaluateNumericNode(node){
-      if (!node) return null;
-      try {
-        if (typeof node.evaluate === 'function') {
-          const value = node.evaluate(scope);
-          return ensureFiniteNumber(value);
-        }
-      } catch {}
-      try {
-        const text = nodeToAscii(node);
-        if (text) {
-          const value = math ? math.evaluate(text, scope) : null;
-          if (value != null) {
-            return ensureFiniteNumber(value);
-          }
-        }
-      } catch {}
-      return null;
-    }
-
-    function isApproximatelyValue(node, expected){
-      const num = tryEvaluateNumericNode(node);
-      if (num == null) return false;
-      return Math.abs(num - expected) < 1e-12;
-    }
-
-    function isZeroNode(node){
-      return isApproximatelyValue(node, 0);
-    }
-
-    function isOneNode(node){
-      return isApproximatelyValue(node, 1);
-    }
-
-    function isNegativeOneNode(node){
-      return isApproximatelyValue(node, -1);
-    }
-
-    function wrapTerm(expr){
-      if (expr == null) return '';
-      const text = String(expr).trim();
-      if (!text) return '';
-      if (/^[A-Za-z0-9_\.]+$/.test(text)) return text;
-      if (text.startsWith('(') && text.endsWith(')')) return text;
-      return `(${text})`;
-    }
-
-    function negateExpression(expr){
-      const text = String(expr).trim();
-      if (!text) return '0';
-      if (text.startsWith('-')) return text.slice(1);
-      return `-(${text})`;
-    }
-
-    function multiplyExpressions(a, b){
-      const left = String(a ?? '').trim();
-      const right = String(b ?? '').trim();
-      if (!left || left === '0' || left === '-0') return '0';
-      if (!right || right === '0' || right === '-0') return '0';
-      if (left === '1') return right;
-      if (right === '1') return left;
-      if (left === '-1') return negateExpression(right);
-      if (right === '-1') return negateExpression(left);
-      return `${wrapTerm(left)} * ${wrapTerm(right)}`;
-    }
-
-    function divideExpressions(numerator, denominator){
-      const top = String(numerator ?? '').trim();
-      const bottom = String(denominator ?? '').trim();
-      if (!bottom || bottom === '0' || bottom === '-0') {
-        throw new Error(errorText('divideByZero', '0 で割ることはできません。'));
-      }
-      if (!top || top === '0' || top === '-0') return '0';
-      if (bottom === '1') return top;
-      if (bottom === '-1') return negateExpression(top);
-      return `${wrapTerm(top)} / ${wrapTerm(bottom)}`;
-    }
-
-    function addExpressions(parts){
-      return parts.filter(part => part != null && String(part).trim() !== '')
-        .map(part => wrapTerm(part))
-        .join(' + ');
-    }
-
-    function subtractExpressions(first, rest){
-      const head = String(first ?? '').trim();
-      const tail = String(rest ?? '').trim();
-      if (!head && !tail) return '';
-      if (!tail) return head;
-      if (!head) return negateExpression(tail);
-      return `${wrapTerm(head)} - ${wrapTerm(tail)}`;
-    }
-
-    function splitProductArgs(args, variable){
-      const constants = [];
-      const dependents = [];
-      args.forEach(arg => {
-        if (nodeDependsOnVariable(arg, variable)) dependents.push(arg);
-        else constants.push(arg);
-      });
-      return { constants, dependents };
-    }
-
-    function nodesToProductExpression(nodes){
-      if (!nodes.length) return '1';
-      return nodes.map(node => wrapTerm(nodeToAscii(node))).join(' * ');
-    }
-
-    function simplifyExpressionString(expr){
-      if (!expr) return expr;
-      if (!math || typeof math.simplify !== 'function') return expr;
-      try {
-        const simplified = math.simplify(expr, scope);
-        const restored = restoreSpecialFunctionNodes(simplified);
-        return restored.toString({ parenthesis: 'auto' });
-      } catch {
-        return expr;
-      }
-    }
-
-    function safeDerivative(node, variable){
-      if (!math || typeof math.derivative !== 'function') return null;
-      try {
-        return math.derivative(node, variable);
-      } catch {
-        return null;
-      }
-    }
-
-    function applyChainRule(baseExpr, innerDerivative){
-      if (!innerDerivative) return null;
-      if (isZeroNode(innerDerivative)) return null;
-      if (isOneNode(innerDerivative)) return baseExpr;
-      if (isNegativeOneNode(innerDerivative)) return negateExpression(baseExpr);
-      return divideExpressions(baseExpr, nodeToAscii(innerDerivative));
-    }
-
-    function integrateFunctionNode(node, variable){
-      if (!node || typeof node.name !== 'string' || !Array.isArray(node.args) || !node.args.length) {
-        return null;
-      }
-      const inner = node.args[0];
-      if (!nodeDependsOnVariable(inner, variable)) {
-        return null;
-      }
-      const derivative = safeDerivative(inner, variable);
-      if (!derivative) return null;
-      const innerStr = nodeToAscii(inner);
-      let base;
-      switch (node.name) {
-        case 'sin':
-          base = `-cos(${innerStr})`;
-          break;
-        case 'cos':
-          base = `sin(${innerStr})`;
-          break;
-        case 'tan':
-          base = `-log(abs(cos(${innerStr})))`;
-          break;
-        case 'cot':
-          base = `log(abs(sin(${innerStr})))`;
-          break;
-        case 'sinh':
-          base = `cosh(${innerStr})`;
-          break;
-        case 'cosh':
-          base = `sinh(${innerStr})`;
-          break;
-        case 'tanh':
-          base = `log(cosh(${innerStr}))`;
-          break;
-        case 'exp':
-          base = `exp(${innerStr})`;
-          break;
-        default:
-          return null;
-      }
-      const chained = applyChainRule(base, derivative);
-      return chained ? chained : null;
-    }
-
-    function integratePower(baseNode, exponentNode, variable){
-      if (!(math?.isSymbolNode?.(baseNode) || mathRef?.isSymbolNode?.(baseNode))) {
-        return null;
-      }
-      if (baseNode.name !== variable) return null;
-      if (nodeDependsOnVariable(exponentNode, variable)) return null;
-      if (isNegativeOneNode(exponentNode)) {
-        return `log(abs(${variable}))`;
-      }
-      const exponentStr = nodeToAscii(exponentNode);
-      const evaluated = tryEvaluateNumericNode(exponentNode);
-      if (evaluated != null && Math.abs(evaluated + 1) > 1e-12) {
-        const next = evaluated + 1;
-        const nextStr = math ? math.format(next, { precision: 12 }) : String(next);
-        const numerator = `${wrapTerm(variable)}^${nextStr}`;
-        return divideExpressions(numerator, nextStr);
-      }
-      return divideExpressions(`${wrapTerm(variable)}^(${exponentStr} + 1)`, `(${exponentStr} + 1)`);
-    }
-
-    function integrateNodeToString(node, variable){
-      if (!node) return null;
-      if (math?.isParenthesisNode?.(node) || mathRef?.isParenthesisNode?.(node)) {
-        return integrateNodeToString(node.content, variable);
-      }
-      if (!nodeDependsOnVariable(node, variable)) {
-        const constantExpr = nodeToAscii(node);
-        if (!constantExpr || constantExpr === '0' || constantExpr === '-0') {
-          return '0';
-        }
-        return multiplyExpressions(constantExpr, variable);
-      }
-      if ((math?.isSymbolNode?.(node) || mathRef?.isSymbolNode?.(node)) && node.name === variable) {
-        return divideExpressions(`${wrapTerm(variable)}^2`, '2');
-      }
-      if (math?.isOperatorNode?.(node) || mathRef?.isOperatorNode?.(node)) {
-        const fn = node.fn;
-        if (fn === 'add') {
-          const parts = node.args.map(arg => integrateNodeToString(arg, variable));
-          if (parts.some(part => part == null)) return null;
-          return addExpressions(parts);
-        }
-        if (fn === 'subtract') {
-          const [left, right] = node.args;
-          const leftExpr = integrateNodeToString(left, variable);
-          const rightExpr = integrateNodeToString(right, variable);
-          if (leftExpr == null || rightExpr == null) return null;
-          return subtractExpressions(leftExpr, rightExpr);
-        }
-        if (fn === 'unaryMinus') {
-          const inner = integrateNodeToString(node.args[0], variable);
-          return inner == null ? null : negateExpression(inner);
-        }
-        if (fn === 'unaryPlus') {
-          return integrateNodeToString(node.args[0], variable);
-        }
-        if (fn === 'multiply') {
-          const { constants, dependents } = splitProductArgs(node.args, variable);
-          if (!dependents.length) {
-            const constExpr = nodesToProductExpression(node.args);
-            return multiplyExpressions(constExpr, variable);
-          }
-          const constantExpr = nodesToProductExpression(constants);
-          if (dependents.length === 1) {
-            const dependentExpr = integrateNodeToString(dependents[0], variable);
-            if (dependentExpr == null) return null;
-            return multiplyExpressions(constantExpr, dependentExpr);
-          }
-          try {
-            const dependentProduct = nodesToProductExpression(dependents);
-            const dependentNode = math.parse(dependentProduct);
-            const integrated = integrateNodeToString(dependentNode, variable);
-            if (integrated == null) return null;
-            return multiplyExpressions(constantExpr, integrated);
-          } catch {
-            return null;
-          }
-        }
-        if (fn === 'divide') {
-          const [numerator, denominator] = node.args;
-          if (nodeDependsOnVariable(denominator, variable)) return null;
-          const numeratorExpr = integrateNodeToString(numerator, variable);
-          if (numeratorExpr == null) return null;
-          return divideExpressions(numeratorExpr, nodeToAscii(denominator));
-        }
-        if (fn === 'pow') {
-          const [baseNode, exponentNode] = node.args;
-          return integratePower(baseNode, exponentNode, variable);
-        }
-      }
-      if (math?.isFunctionNode?.(node) || mathRef?.isFunctionNode?.(node)) {
-        return integrateFunctionNode(node, variable);
-      }
-      return null;
-    }
-
-    function integrateExpressionSymbolic(expr, variable = 'x'){
-      if (!math) {
-        throw new Error(errorText('integralNotReady', '数学エンジンの初期化を待ってから積分を実行してください。'));
-      }
-      const varName = normalizeVariableName(variable);
-      const expressionNode = compileExpression(expr);
-      const simplified = typeof math.simplify === 'function'
-        ? math.simplify(expressionNode, scope)
-        : expressionNode;
-      const restored = restoreSpecialFunctionNodes(simplified);
-      const result = integrateNodeToString(restored, varName);
-      if (!result) {
-        throw new Error(errorText('integralSymbolicFailed', '指定した式の解析的積分を求められませんでした。numericIntegrate を利用してください。'));
-      }
-      return simplifyExpressionString(result);
-    }
-
-    function numericIntegrate(expr, variable, lower, upper, options = {}){
-      const varName = variable ? String(variable) : 'x';
-      const node = compileExpression(expr);
-      const a = Number(lower);
-      const b = Number(upper);
-      if (!Number.isFinite(a) || !Number.isFinite(b)) {
-        throw new Error(errorText('integralRange', '積分範囲は有限の実数で指定してください。'));
-      }
-      const tol = Number(options.tolerance ?? 1e-8);
-      const depth = Number(options.maxDepth ?? 10);
-      const baseScope = cloneScope(scope);
-      const lowerBound = Math.min(a, b);
-      const upperBound = Math.max(a, b);
-      const direction = a <= b ? 1 : -1;
-      const fn = (x) => {
-        const localScope = cloneScope(baseScope);
-        localScope[varName] = x;
-        const value = evaluateNodeSafely(node, localScope);
-        return ensureFiniteNumber(value);
+    function integrateExpressionSymbolic(expr, variable, rawScope){
+      const varName = calculationVariable(variable);
+      const source = visitCalculationExpression(parseCalculationExpression(expr), mathRef, false, true);
+      const substitutions = asCalculationScope(rawScope);
+      substitutions.delete(varName);
+      const text = node => `(${node.toString({ parenthesis: 'all' })})`;
+      const depends = node => node.filter(child => child.isSymbolNode && child.name === varName).length > 0;
+      const simplify = node => simplifySymbolic(node, substitutions);
+      const constantValue = node => {
+        if (depends(node)) return undefined;
+        try { return finiteReal(node.evaluate(substitutions)); } catch { return undefined; }
       };
-      if (lowerBound === upperBound) return 0;
-      const integral = adaptiveSimpson(fn, lowerBound, upperBound, tol, depth);
-      return integral * direction;
+      function slope(inner){
+        try {
+          const derivative = differentiateNode(inner, varName);
+          const value = constantValue(derivative);
+          return value !== undefined && value !== 0 ? text(derivative) : null;
+        } catch { return null; }
+      }
+      const unsupported = () => new Error(errorText('integralSymbolicFailed', '指定した式の解析的積分を求められませんでした。numericIntegrate を利用してください。'));
+      function integrate(node){
+        if (node.isParenthesisNode) return integrate(node.content);
+        if (!depends(node)) return `${text(node)} * ${varName}`;
+        if (node.isSymbolNode) return `${varName}^2 / 2`;
+        if (node.isOperatorNode) {
+          const [left, right] = node.args;
+          switch (node.fn) {
+            case 'add':
+            case 'subtract':
+              return node.args.map(child => `(${integrate(child)})`).join(` ${node.op} `);
+            case 'unaryMinus': return `-(${integrate(left)})`;
+            case 'unaryPlus': return integrate(left);
+            case 'multiply': {
+              const dependent = node.args.filter(depends);
+              if (dependent.length !== 1) throw unsupported();
+              return [...node.args.filter(child => !depends(child)).map(text), `(${integrate(dependent[0])})`].join(' * ');
+            }
+            case 'divide': {
+              if (!depends(right)) {
+                if (constantValue(right) === 0) throw unsupported();
+                return `(${integrate(left)}) / ${text(right)}`;
+              }
+              if (depends(left)) throw unsupported();
+              const c = slope(right);
+              if (!c) throw unsupported();
+              return `${text(left)} * log(abs(${text(right)})) / ${c}`;
+            }
+            case 'pow': {
+              const c = slope(left);
+              const exponent = constantValue(right);
+              if (!c || exponent === undefined) throw unsupported();
+              if (exponent === -1) return `log(abs(${text(left)})) / ${c}`;
+              return `${text(left)}^(${text(right)} + 1) / (${c} * (${text(right)} + 1))`;
+            }
+            default: throw unsupported();
+          }
+        }
+        if (node.isFunctionNode && node.args.length === 1) {
+          const [inner] = node.args;
+          const c = slope(inner);
+          if (!c) throw unsupported();
+          const u = text(inner);
+          const formulas = {
+            sin: `-cos(${u})`, cos: `sin(${u})`,
+            tan: `-log(abs(cos(${u})))`, cot: `log(abs(sin(${u})))`,
+            sinh: `cosh(${u})`, cosh: `sinh(${u})`,
+            tanh: `log(cosh(${u}))`, exp: `exp(${u})`
+          };
+          if (!Object.hasOwn(formulas, node.name)) throw unsupported();
+          return `(${formulas[node.name]}) / ${c}`;
+        }
+        throw unsupported();
+      }
+      return simplify(integrate(simplify(source))).toString({ parenthesis: 'auto' });
     }
 
-    function newtonSolve(expr, variable = 'x', guess = 0, options = {}){
-      const varName = String(variable);
-      const normalized = normalizeEquation(expr);
-      const node = compileExpression(normalized);
-      const derivative = math.derivative(node, varName);
-      let x = Number(guess);
-      if (!Number.isFinite(x)) throw new Error(errorText('newtonInitialValue', '初期値には有限の数値を指定してください。'));
-      const maxIter = Number(options.maxIterations ?? 32);
-      const tol = Number(options.tolerance ?? 1e-10);
-      const snapshot = cloneScope(scope);
-      try {
-        for (let i = 0; i < maxIter; i++) {
-          const local = cloneScope(snapshot);
-          local[varName] = x;
-          const fx = ensureFiniteNumber(evaluateNodeSafely(node, local));
-          if (Math.abs(fx) < tol) return x;
-          const dfx = ensureFiniteNumber(evaluateNodeSafely(derivative, local));
-          if (!Number.isFinite(dfx) || Math.abs(dfx) < 1e-12) {
-            throw new Error(errorText('newtonDerivativeZero', '導関数が 0 に近いためニュートン法が収束しません。'));
-          }
-          const next = x - fx / dfx;
-          if (!Number.isFinite(next)) throw new Error(errorText('iterationDiverged', '反復計算が発散しました。'));
-          if (Math.abs(next - x) < tol) return next;
-          x = next;
-        }
-        throw new Error(errorText('iterationNotConverged', '指定した反復回数内に収束しませんでした。'));
-      } catch (err) {
-        const exprText = typeof normalized === 'string'
-          ? normalized
-          : (normalized && typeof normalized.toString === 'function'
-            ? normalized.toString({ parenthesis: 'auto' })
-            : null);
-        if (!numericMath || !exprText) throw err;
-        try {
-          const numericNode = numericMath.parse(exprText);
-          const numericDerivative = numericMath.derivative(numericNode, varName);
-          const numericBase = buildNumericScope(scope);
-          let current = Number(guess);
-          for (let i = 0; i < maxIter; i++) {
-            const local = Object.assign({}, numericBase);
-            local[varName] = numericMath.bignumber ? numericMath.bignumber(current) : current;
-            const fx = ensureFiniteNumber(evaluateNodeSafely(numericNode, local));
-            if (Math.abs(fx) < tol) return ensureFiniteNumber(current);
-            const dfx = ensureFiniteNumber(evaluateNodeSafely(numericDerivative, local));
-            if (!Number.isFinite(dfx) || Math.abs(dfx) < 1e-12) {
-              break;
-            }
-            const next = current - fx / dfx;
-            if (!Number.isFinite(next)) break;
-            if (Math.abs(next - current) < tol) return next;
-            current = next;
-          }
-        } catch {}
-        throw err;
-      }
+    function newtonSolve(expr, variable = 'x', guess = 0, options, rawScope){
+      const varName = calculationVariable(variable);
+      const node = numericExpression(expr, true, [varName], rawScope);
+      const result = solveNewton([node], [varName], [guess], options, rawScope, 32, 1e-10);
+      return result[0];
     }
 
     function solveLinearSystem(matrix, vector){
-      if (!math || typeof math.lusolve !== 'function') {
-        throw new Error(errorText('linearSolverUnavailable', '線形方程式ソルバが利用できません。'));
-      }
-      const solved = math.lusolve(matrix, vector);
-      if (Array.isArray(solved) && solved.length && Array.isArray(solved[0])) {
-        return solved.map(row => ensureFiniteNumber(row[0]));
-      }
-      return solved;
+      // Preserve the documented math.js matrix/column shape and exact values.
+      return math.lusolve(matrix, vector);
     }
 
-    function jacobian(nodes, variables){
-      return nodes.map(node => variables.map(v => math.derivative(node, v)));
-    }
-
-    function newtonSystem(equations, variables, initialGuess = [], options = {}){
-      if (!Array.isArray(equations) || !equations.length) {
+    function newtonSystem(equations, variables, initialGuess, options, rawScope){
+      if (!Array.isArray(equations) || equations.length === 0) {
         throw new Error(errorText('systemEquationsArray', '方程式の配列を渡してください。'));
       }
       if (!Array.isArray(variables) || variables.length !== equations.length) {
         throw new Error(errorText('systemVariableCount', '変数リストは方程式の数と一致している必要があります。'));
       }
-      const varNames = variables.map(v => String(v));
-      const nodes = equations.map(expr => compileExpression(normalizeEquation(expr)));
-      const jacNodes = jacobian(nodes, varNames);
-      const guess = initialGuess.length ? initialGuess.map(Number) : varNames.map(() => 0);
-      const maxIter = Number(options.maxIterations ?? 24);
-      const tol = Number(options.tolerance ?? 1e-9);
-      const snapshot = cloneScope(scope);
-      let current = guess.slice();
-      const size = nodes.length;
-      for (let iter = 0; iter < maxIter; iter++) {
-        const local = cloneScope(snapshot);
-        varNames.forEach((name, idx) => { local[name] = current[idx]; });
-        const fValues = nodes.map(node => ensureFiniteNumber(evaluateNodeSafely(node, local)));
-        if (fValues.every(val => Math.abs(val) < tol)) {
-          const result = {};
-          varNames.forEach((name, idx) => { result[name] = current[idx]; });
-          return result;
+      const names = variables.map(calculationVariable);
+      if (new Set(names).size !== names.length) throw new Error(errorText('systemVariablesDistinct', '同じ変数を重複して指定できません。'));
+      const guess = initialGuess ?? names.map(() => 0);
+      if (!Array.isArray(guess) || guess.length !== names.length) {
+        throw new Error(errorText('systemInitialGuess', '初期値は変数と同じ個数の実数で指定してください。'));
+      }
+      const nodes = equations.map(expr => numericExpression(expr, true, names, rawScope));
+      const solution = solveNewton(nodes, names, guess, options, rawScope, 24, 1e-9);
+      return Object.fromEntries(names.map((name, index) => [name, solution[index]]));
+    }
+
+    function solveNewton(nodes, names, guess, options, rawScope, defaultIterations, defaultTolerance){
+      const maxIter = numericOption(options, 'maxIterations', defaultIterations, { min: 1, max: 256, integer: true });
+      const tol = numericOption(options, 'tolerance', defaultTolerance, { max: 0.1 });
+      const local = calculationNumberScope(rawScope);
+      const fs = nodes.map(({ original, binary }) => original
+        ? preciseEvaluator(original, names, rawScope)
+        : () => finiteReal(binary.evaluate(local)));
+      const jac = nodes.map(({ binary }) => names.map(name => differentiateNode(binary, name).compile()));
+      const run = compiled => finiteReal(compiled.evaluate(local));
+      let thresholds;
+      let current = guess.map(safeCoordinate);
+      for (let iter = 0; iter <= maxIter; iter++) {
+        names.forEach((name, index) => local.set(name, current[index]));
+        // Re-evaluate the original equation, not a rounded derivative AST.
+        const residuals = fs.map(evaluate => evaluate(current));
+        if (residuals.every(val => val === 0)) return current;
+        // Tighten each residual test for small-scale equations; using a small
+        // variable step alone can "solve" an equation with no root.
+        thresholds ??= residuals.map(val => Math.min(1, Math.abs(val) || 1) * tol);
+        const matrix = jac.map(row => row.map(run));
+        const delta = names.length === 1
+          ? [residuals[0] / matrix[0][0]]
+          : mathRef.lusolve(matrix, residuals.map(val => [val])).map(row => row[0]);
+        if (delta.some(step => !Number.isFinite(step))) {
+          throw new Error(errorText('newtonDerivativeZero', '導関数が 0 に近いためニュートン法が収束しません。'));
         }
-        const jacobianMatrix = jacNodes.map(row => row.map(cell => ensureFiniteNumber(evaluateNodeSafely(cell, local))));
-        const delta = solveLinearSystem(jacobianMatrix, fValues.map(val => [val]));
-        if (!Array.isArray(delta) || delta.length !== size) {
-          throw new Error(errorText('jacobianSolveFailed', 'ヤコビ行列の解が取得できませんでした。'));
+        if (residuals.every((val, i) => Math.abs(val) <= thresholds[i])
+            && delta.every((step, i) => Math.abs(step) <= tol * Math.max(1, Math.abs(current[i])))) {
+          return current;
         }
-        let diverged = false;
-        for (let i = 0; i < size; i++) {
-          const step = ensureFiniteNumber(delta[i][0]);
-          const nextVal = current[i] - step;
-          if (!Number.isFinite(nextVal)) {
-            diverged = true;
-            break;
-          }
-          current[i] = nextVal;
-        }
-        if (diverged) throw new Error(errorText('iterationDiverged', '反復計算が発散しました。'));
+        if (iter === maxIter) break;
+        const next = current.map((x, i) => finiteReal(x - delta[i]));
+        if (next.every((x, i) => x === current[i])) break;
+        current = next;
       }
       throw new Error(errorText('iterationNotConverged', '指定した反復回数内に収束しませんでした。'));
     }
 
-    function optimize(expr, variable = 'x', guess = 0, options = {}, maximize = false){
-      const varName = String(variable);
-      const node = compileExpression(expr);
-      const first = math.derivative(node, varName);
-      const second = math.derivative(first, varName);
-      const root = newtonSolve(first, varName, guess, options);
-      const local = cloneScope(scope);
-      local[varName] = root;
-      const curvature = ensureFiniteNumber(evaluateNodeSafely(second, local));
-      const curvatureTol = Math.abs(Number(options.curvatureTolerance ?? 1e-7));
-      if (maximize && curvature > curvatureTol) {
+    function optimize(expr, variable = 'x', guess = 0, options, rawScope, maximize = false){
+      const varName = calculationVariable(variable);
+      const { original, binary } = numericExpression(expr, false, [varName], rawScope);
+      if (hasLargeOperands(original, [varName], rawScope)) {
+        throw new Error(errorText('calculusDerivativePrecision', '導関数の精度を確保できません。式や変数の尺度を変更してください。'));
+      }
+      const first = differentiateNode(binary, varName);
+      const second = differentiateNode(first, varName);
+      const solutions = solveNewton([{ binary: first }], [varName], [guess], options, rawScope, 32, 1e-10);
+      const point = solutions[0];
+      const local = calculationNumberScope(rawScope);
+      local.set(varName, point);
+      const curvature = finiteReal(second.evaluate(local));
+      const curvatureTol = numericOption(options, 'curvatureTolerance', 1e-7, { min: 0 });
+      if (Math.abs(curvature) <= curvatureTol) {
+        throw new Error(errorText('extremumUnclassified', '二階微分で極値かどうかを判定できませんでした。'));
+      }
+      if (maximize && curvature > 0) {
         throw new Error(errorText('maximizeFoundMinimum', '指定の初期値付近では最大値ではなく最小値が見つかりました。'));
       }
-      if (!maximize && curvature < -curvatureTol) {
+      if (!maximize && curvature < 0) {
         throw new Error(errorText('minimizeFoundMaximum', '指定の初期値付近では最小値ではなく最大値が見つかりました。'));
       }
-      return { point: root, value: ensureFiniteNumber(evaluateNodeSafely(node, local)) };
+      return { point, value: preciseEvaluator(original, [varName], rawScope)([point]) };
+    }
+
+    // Keep coercion here as strict as the real-valued formulas: a Boolean,
+    // string, unit or one-element matrix must not silently become a scalar.
+    function statsReal(value){
+      if (typeof value === 'number') return value;
+      if (mathRef.isBigNumber(value)) return value.toNumber();
+      if (mathRef.isFraction(value)) return value.valueOf();
+      if (mathRef.isComplex(value) && value.im === 0) return value.re;
+      return NaN;
+    }
+
+    function statsInteger(value){
+      if (mathRef.isFraction(value) && value.n % value.d !== 0n) return NaN;
+      if (mathRef.isBigNumber(value) && !value.isInteger()) return NaN;
+      const n = statsReal(value);
+      return Number.isSafeInteger(n) ? n : NaN;
+    }
+
+    function statsFloor(value){
+      if (mathRef.isFraction(value)) {
+        const magnitude = value.n / value.d;
+        return Number(value.s < 0n ? -magnitude - (value.n % value.d === 0n ? 0n : 1n) : magnitude);
+      }
+      if (mathRef.isBigNumber(value)) return value.floor().toNumber();
+      return Math.floor(statsReal(value));
+    }
+
+    function statsProbability(value){
+      // Convert a Fraction through its BigInt fields, not valueOf/toString.
+      // Keep the smaller side even if the larger side rounds to 1 at 128 digits.
+      if (mathRef.isFraction(value)) {
+        if ((value.s < 0n && value.n !== 0n) || value.n > value.d) return null;
+        const den = numericMath.bignumber(value.d.toString());
+        return [numericMath.bignumber(value.n.toString()).div(den),
+          numericMath.bignumber((value.d - value.n).toString()).div(den)];
+      }
+      const p = numericMath.bignumber(mathRef.isBigNumber(value) ? value.toString() : statsReal(value));
+      if (!p.isFinite() || p.lt(0) || p.gt(1)) return null;
+      return [p, numericMath.bignumber(1).minus(p)];
     }
 
     function digammaReal(x){
-      const value = Number(x);
-      if (!Number.isFinite(value)) throw new Error(errorText('digammaFinite', 'digamma の引数は有限の実数で指定してください。'));
-      if (value <= 0) throw new Error(errorText('digammaPositive', 'digamma は正の実数引数にのみ対応します。'));
+      let z = statsReal(x);
+      if (!Number.isFinite(z)) throw new Error(errorText('digammaFinite', 'digamma の引数は有限の実数で指定してください。'));
+      if (z <= 0) throw new Error(errorText('digammaPositive', 'digamma は正の実数引数にのみ対応します。'));
       let result = 0;
-      let z = value;
-      while (z < 8) {
+      while (z < 12) {
         result -= 1 / z;
         z += 1;
       }
       const inv = 1 / z;
       const inv2 = inv * inv;
-      result += Math.log(z) - 0.5 * inv - inv2 * (1 / 12 - inv2 * (1 / 120 - inv2 * (1 / 252)));
-      return result;
+      return result + Math.log(z) - 0.5 * inv - inv2 * (1 / 12 - inv2 * (
+        1 / 120 - inv2 * (1 / 252 - inv2 * (1 / 240 - inv2 / 132))));
+    }
+
+    // Euler–Maclaurin for sum((x/(x+k))^s), scaled to keep the first
+    // term equal to 1. This is also the analytic continuation at x=1.
+    function scaledHurwitz(s, x, terms){
+      const count = Math.max(terms, Math.ceil(s) + 16);
+      let sum = 0;
+      for (let k = 0; k < count; k++) sum += Math.exp(-s * Math.log1p(k / x));
+      const a = x + count;
+      const scale = Math.exp(-s * Math.log1p(count / x));
+      let correction = 0;
+      let factor = s / a;
+      // B_(2j)/(2j)! for j=1,…,6.
+      const coefficients = [1 / 12, -1 / 720, 1 / 30240, -1 / 1209600, 1 / 47900160, -691 / 1307674368000];
+      for (let j = 0; j < coefficients.length; j++) {
+        correction += coefficients[j] * factor;
+        factor *= ((s + 2 * j + 1) / a) * ((s + 2 * j + 2) / a);
+      }
+      return sum + scale * (a / (s - 1) + 0.5 + correction);
     }
 
     function polygammaReal(order, x){
-      const m = Math.floor(Number(order));
+      const m = statsInteger(order);
       if (!Number.isFinite(m) || m < 0) {
         throw new Error(errorText('polygammaOrder', 'polygamma の階数は 0 以上の整数を指定してください。'));
       }
+      if (m > 1024) throw new Error(errorText('polygammaLimit', 'polygamma の階数は 1024 まで指定できます。'));
       if (m === 0) return digammaReal(x);
-      const value = Number(x);
+      const value = statsReal(x);
       if (!Number.isFinite(value) || value <= 0) {
         throw new Error(errorText('polygammaPositive', 'polygamma は正の実数引数にのみ対応します。'));
       }
-      const factorial = math.factorial(m);
-      const sign = m % 2 === 0 ? -1 : 1;
-      let sum = 0;
-      let z = value;
-      for (let i = 0; i < 6400; i++) {
-        const term = 1 / Math.pow(z, m + 1);
-        sum += term;
-        if (term < 1e-12) break;
-        z += 1;
-      }
-      if (z > value) {
-        sum += 1 / (m * Math.pow(z, m));
-      }
-      return sign * factorial * sum;
+      const s = m + 1;
+      const logMagnitude = logGammaReal(s) - s * Math.log(value) + Math.log(scaledHurwitz(s, value, 24));
+      return (m % 2 === 0 ? -1 : 1) * Math.exp(logMagnitude);
     }
 
     function harmonicNumber(n, r = 1){
-      const count = Math.floor(Number(n));
-      if (!Number.isFinite(count) || count <= 0) {
-        throw new Error(errorText('harmonicFirstArg', 'harmonic の第1引数には 1 以上の整数を指定してください。'));
+      const count = statsInteger(n);
+      if (!Number.isFinite(count) || count < 0) {
+        throw new Error(errorText('harmonicFirstArg', 'harmonic の第1引数には 0 以上の整数を指定してください。'));
       }
-      const order = Number(r);
+      const order = statsReal(r);
       if (!Number.isFinite(order) || order <= 0) {
         throw new Error(errorText('harmonicSecondArg', 'harmonic の第2引数には正の実数を指定してください。'));
       }
+      if (count === 0) return 0;
+      if (order === 1 && count > 1024) return digammaReal(count + 1) + 0.5772156649015329;
+      if (count > 100000) throw new Error(errorText('harmonicLimit', '一般化調和数の項数は 100000 まで指定できます。'));
+      // Add smallest terms first so that rounding does not discard each one.
       let sum = 0;
-      for (let k = 1; k <= count; k++) {
-        sum += 1 / Math.pow(k, order);
-      }
+      for (let k = count; k >= 1; k--) sum += Math.pow(k, -order);
       return sum;
     }
 
-    function riemannZeta(s, terms = 256){
-      const sigma = Number(s);
+    function riemannZeta(s, terms = 32){
+      const sigma = statsReal(s);
       if (!Number.isFinite(sigma)) {
         throw new Error(errorText('zetaFinite', 'zeta の引数は有限の実数で指定してください。'));
       }
-      if (sigma === 1) {
-        throw new Error(errorText('zetaOneDiverges', 'zeta(1) は発散します。'));
+      if (sigma === 1) throw new Error(errorText('zetaOneDiverges', 'zeta(1) は発散します。'));
+      const count = statsInteger(terms);
+      if (!Number.isFinite(count) || count < 1 || count > 8192) {
+        throw new Error(errorText('zetaTerms', 'zeta の項数は 1〜8192 の整数で指定してください。'));
       }
-      if (sigma <= 0) {
-        throw new Error(errorText('zetaPositiveRegion', 'この簡易実装では実部が正の領域でのみ定義されています。'));
+      if (sigma === 0) return -0.5;
+      if (sigma < -0.5) {
+        // Reflection. Reduce around the nearest zero before multiplying by
+        // π, so arguments just either side of a trivial zero keep their sign.
+        const phase = sigma % 4;
+        if (phase === 0 || phase === -2) return 0;
+        const middle = phase >= -3 && phase <= -1;
+        const sin = (middle ? -1 : 1) * Math.sin(Math.PI * (middle ? phase + 2 : phase < -3 ? phase + 4 : phase) / 2);
+        const logMagnitude = sigma * Math.log(2 * Math.PI) - Math.log(Math.PI)
+          + Math.log(Math.abs(sin)) + logGammaReal(1 - sigma) + Math.log(riemannZeta(1 - sigma, count));
+        return Math.sign(sin) * Math.exp(logMagnitude);
       }
-      const nTerms = Math.max(32, Math.min(8192, Math.floor(Number(terms)) || 0));
-      let eta = 0;
-      let sign = 1;
-      for (let n = 1; n <= nTerms; n++) {
-        eta += sign / Math.pow(n, sigma);
-        sign *= -1;
-      }
-      const pow = Math.pow(2, 1 - sigma);
-      const zeta = eta / (1 - pow);
-      return zeta;
+      if (sigma >= 55) return 1; // Sum of all remaining terms is below half an ulp.
+      return scaledHurwitz(sigma, 1, Math.max(24, count));
     }
 
     function logGammaReal(z){
-      const value = Number(z);
+      const value = statsReal(z);
       if (!Number.isFinite(value)) throw new Error(errorText('logGammaFinite', 'logGamma の引数は有限の実数で指定してください。'));
       if (value <= 0) throw new Error(errorText('logGammaPositive', 'logGamma は正の実数引数にのみ対応します。'));
+      if (value === 1 || value === 2) return 0;
       if (value < 0.5) {
+        // sin(πx)/(πx) is 1 in double precision for sufficiently small x.
+        if (value < 1e-8) return -Math.log(value) - 0.5772156649015329 * value;
         return Math.log(Math.PI) - Math.log(Math.sin(Math.PI * value)) - logGammaReal(1 - value);
       }
       let sum = LANCZOS_COEFFS[0];
@@ -3222,33 +3206,57 @@
       for (let i = 1; i < LANCZOS_COEFFS.length; i++) {
         sum += LANCZOS_COEFFS[i] / (v + i);
       }
-      const t = v + LANCZOS_COEFFS.length - 0.5;
+      // These coefficients use g = 7, irrespective of the array length.
+      const t = v + 7.5;
       return 0.5 * Math.log(2 * Math.PI) + (v + 0.5) * Math.log(t) - t + Math.log(sum);
     }
 
     function gammaReal(z){
-      const value = Number(z);
+      const value = statsReal(z);
       if (!Number.isFinite(value)) throw new Error(errorText('gammaFinite', 'gamma の引数は有限の実数で指定してください。'));
-      if (value <= 0) throw new Error(errorText('gammaPositive', 'gamma は正の実数引数にのみ対応します。'));
-      const result = Math.exp(logGammaReal(value));
-      if (!Number.isFinite(result)) {
-        return value > 170 ? Infinity : result;
-      }
-      return result;
+      if (value > 0) return Math.exp(logGammaReal(value));
+      if (Number.isInteger(value)) throw new Error(errorText('gammaPole', 'gamma は 0 以下の整数で定義されません。'));
+      const phase = value % 2;
+      const reduced = phase < -1.5 ? phase + 2 : phase < -0.5 ? -1 - phase : phase;
+      const sin = Math.sin(Math.PI * reduced);
+      const logMagnitude = Math.log(Math.PI) - Math.log(Math.abs(sin)) - logGammaReal(1 - value);
+      return Math.sign(sin) * Math.exp(logMagnitude);
+    }
+
+    function stirlingCorrection(x){
+      const inv = 1 / x;
+      const sq = inv * inv;
+      return inv * (1 / 12 - sq * (1 / 360 - sq * (1 / 1260 - sq / 1680)));
     }
 
     function betaReal(x, y){
-      const a = ensurePositiveFiniteNumber(x, errorText('betaFirstArg', 'beta の第1引数には正の実数を指定してください。'));
-      const b = ensurePositiveFiniteNumber(y, errorText('betaSecondArg', 'beta の第2引数には正の実数を指定してください。'));
-      const sum = a + b;
-      return Math.exp(logGammaReal(a) + logGammaReal(b) - logGammaReal(sum));
+      const left = statsReal(x);
+      const right = statsReal(y);
+      if (!Number.isFinite(left) || left <= 0) {
+        throw new Error(errorText('betaFirstArg', 'beta の第1引数には正の実数を指定してください。'));
+      }
+      if (!Number.isFinite(right) || right <= 0) {
+        throw new Error(errorText('betaSecondArg', 'beta の第2引数には正の実数を指定してください。'));
+      }
+      const a = Math.max(left, right);
+      const b = Math.min(left, right);
+      if (a < 16) return Math.exp(logGammaReal(a) + logGammaReal(b) - logGammaReal(a + b));
+      const logRatio = Math.log1p(b / a);
+      const correction = stirlingCorrection(a) - stirlingCorrection(a + b);
+      const logA = Math.log(a);
+      if (b < 16) {
+        return Math.exp(logGammaReal(b) - b * logA - (a + b - 0.5) * logRatio + b + correction);
+      }
+      return Math.exp(-a * logRatio - b * Math.log1p(a / b)
+        - 0.5 * (Math.log(b) - logRatio) + 0.5 * Math.log(2 * Math.PI)
+        + correction + stirlingCorrection(b));
     }
 
     function lambertWReal(x, branch = 0){
-      const value = Number(x);
+      const value = statsReal(x);
       if (!Number.isFinite(value)) throw new Error(errorText('lambertFinite', 'lambertW の引数は有限の実数で指定してください。'));
-      const branchIndex = Number(branch ?? 0);
-      if (!Number.isFinite(branchIndex) || Math.trunc(branchIndex) !== branchIndex) {
+      const branchIndex = statsInteger(branch);
+      if (!Number.isFinite(branchIndex)) {
         throw new Error(errorText('lambertBranchInteger', 'lambertW のブランチは整数で指定してください。'));
       }
       if (branchIndex !== 0 && branchIndex !== -1) {
@@ -3263,217 +3271,279 @@
       }
       if (value === 0) return 0;
       if (value === minValue) return -1;
-      let w;
-      if (branchIndex === 0) {
-        if (value < 1) {
-          w = value < 0 ? Math.log1p(value) : value;
-        } else {
-          w = Math.log(value);
-          if (value > 3) {
-            w -= Math.log(w);
-          }
-        }
+      // Subtract the distance from the rounded -1/e to the real branch
+      // point before the square root magnifies that error.
+      const p = Math.sqrt(2 * Math.E * (value - minValue - 1.2428753672788363e-17));
+      if (p < 0.003) {
+        const q = branchIndex === 0 ? p : -p;
+        return -1 + q * (1 + q * (-1 / 3 + q * (11 / 72 + q * (-43 / 540 + q * 769 / 17280))));
+      }
+      let lo, hi, f;
+      const logValue = Math.log(Math.abs(value));
+      if (branchIndex === -1) {
+        lo = 2 * logValue - 2;
+        hi = -1;
+        f = w => w + Math.log(-w) - logValue;
+      } else if (value >= 1) {
+        lo = 0;
+        hi = logValue + 1;
+        f = w => w + Math.log(w) - logValue;
       } else {
-        w = Math.log(-value);
+        lo = value < 0 ? Math.max(-1, value * Math.E) : 0;
+        hi = value < 0 ? value : Math.min(value, 1);
+        f = w => w * Math.exp(w) - value;
       }
-      const maxIter = 64;
-      for (let i = 0; i < maxIter; i++) {
-        const e = Math.exp(w);
-        const we = w * e;
-        const f = we - value;
-        const denomBase = e * (w + 1);
-        let denom = denomBase;
-        if (Math.abs(w + 1) > 1e-12) {
-          denom -= (w + 2) * f / (2 * (w + 1));
-        }
-        if (!Number.isFinite(denom) || denom === 0) {
-          denom = denomBase || (branchIndex === 0 ? 1 : -1);
-        }
-        const delta = f / denom;
-        w -= delta;
-        if (!Number.isFinite(w)) {
-          throw new Error(errorText('lambertNotConverged', 'lambertW の計算が収束しませんでした。'));
-        }
-        if (Math.abs(delta) <= 1e-14 * (1 + Math.abs(w))) {
-          return w;
-        }
+      // The transformed function is increasing on each of these brackets.
+      for (let i = 0; i < 64; i++) {
+        const mid = lo + (hi - lo) / 2;
+        if (mid === lo || mid === hi) return Math.abs(f(lo)) < Math.abs(f(hi)) ? lo : hi;
+        const residual = f(mid);
+        if (residual === 0) return mid;
+        if (residual < 0) lo = mid;
+        else hi = mid;
       }
-      return w;
+      return lo + (hi - lo) / 2;
     }
 
-    function erfApprox(z){
-      const sign = z >= 0 ? 1 : -1;
-      const abs = Math.abs(z);
-      const t = 1 / (1 + 0.3275911 * abs);
-      const poly = (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t;
-      return sign * (1 - poly * Math.exp(-abs * abs));
+    function logErfcPositive(value){
+      if (value < 1.25) return Math.log1p(-mathRef.erf(value));
+      if (!Number.isFinite(value * value)) return -Infinity;
+      // Γ(1/2,x²)/√π: evaluate the upper tail directly by continued
+      // fraction (modified Lentz), avoiding cancellation in 1−erf(x).
+      const z = value * value;
+      let b = z + 0.5;
+      let c = 1e300;
+      let d = 1 / b;
+      let fraction = d;
+      for (let i = 1; i <= 256; i++) {
+        const a = -i * (i - 0.5);
+        b += 2;
+        d = 1 / (b + a * d);
+        c = b + a / c;
+        const factor = c * d;
+        fraction *= factor;
+        if (Math.abs(factor - 1) <= 4 * Number.EPSILON) {
+          return -z + Math.log(value * fraction) - 0.5 * Math.log(Math.PI);
+        }
+      }
+      throw new Error(errorText('erfcConvergence', 'erfc の計算が収束しませんでした。'));
+    }
+
+    function erfcReal(x){
+      const value = statsReal(x);
+      if (Number.isNaN(value)) throw new Error(errorText('erfcReal', 'erfc の引数には実数を指定してください。'));
+      const magnitude = Math.abs(value);
+      const tail = magnitude >= 28 ? 0 : Math.exp(logErfcPositive(magnitude));
+      return value < 0 ? 2 - tail : tail;
+    }
+
+    function erfReal(x){
+      const value = statsReal(x);
+      if (Number.isNaN(value)) throw new Error(errorText('erfReal', 'erf の引数には実数を指定してください。'));
+      return value >= -6 && value <= 6 ? mathRef.erf(value) : Math.sign(value);
+    }
+
+    function normalParameters(mu, sigma, name){
+      const mean = statsReal(mu);
+      const stdev = statsReal(sigma);
+      if (!Number.isFinite(mean)) throw new Error(errorText(name + 'Mean', name + ' の平均には有限の実数を指定してください。'));
+      if (!Number.isFinite(stdev) || stdev <= 0) throw new Error(errorText(name + 'Sigma', name + ' の標準偏差は正の実数で指定してください。'));
+      return [mean, stdev];
+    }
+
+    function standardized(x, mean, stdev){
+      const diff = x - mean;
+      return Number.isFinite(diff) ? diff / stdev : x / stdev - mean / stdev;
     }
 
     function normalPdfReal(x, mu = 0, sigma = 1){
-      const mean = Number(mu ?? 0);
-      const stdev = Number(sigma ?? 1);
-      if (!Number.isFinite(mean)) throw new Error(errorText('normalPdfMean', 'normalPdf の平均には有限の実数を指定してください。'));
-      if (!Number.isFinite(stdev) || stdev <= 0) throw new Error(errorText('normalPdfSigma', 'normalPdf の標準偏差は正の実数で指定してください。'));
-      const value = Number(x ?? 0);
+      const [mean, stdev] = normalParameters(mu, sigma, 'normalPdf');
+      const value = statsReal(x);
       if (!Number.isFinite(value)) throw new Error(errorText('normalPdfInput', 'normalPdf の第1引数は有限の実数で指定してください。'));
-      const z = (value - mean) / stdev;
-      const coeff = 1 / (Math.sqrt(2 * Math.PI) * stdev);
-      return coeff * Math.exp(-0.5 * z * z);
+      const z = standardized(value, mean, stdev);
+      return Math.exp(-0.5 * z * z - Math.log(stdev) - 0.5 * Math.log(2 * Math.PI));
+    }
+
+    function standardNormalCdf(z){
+      return z < 0 ? erfcReal(-z / Math.SQRT2) / 2 : 1 - erfcReal(z / Math.SQRT2) / 2;
     }
 
     function normalCdfReal(x, mu = 0, sigma = 1){
-      const mean = Number(mu ?? 0);
-      const stdev = Number(sigma ?? 1);
-      if (!Number.isFinite(mean)) throw new Error(errorText('normalCdfMean', 'normalCdf の平均には有限の実数を指定してください。'));
-      if (!Number.isFinite(stdev) || stdev <= 0) throw new Error(errorText('normalCdfSigma', 'normalCdf の標準偏差は正の実数で指定してください。'));
-      const value = Number(x ?? 0);
-      if (!Number.isFinite(value)) throw new Error(errorText('normalCdfInput', 'normalCdf の第1引数は有限の実数で指定してください。'));
-      const z = (value - mean) / (stdev * Math.SQRT2);
-      const erfValue = math && typeof math.erf === 'function' ? math.erf(z) : erfApprox(z);
-      return 0.5 * (1 + erfValue);
+      const [mean, stdev] = normalParameters(mu, sigma, 'normalCdf');
+      const value = statsReal(x);
+      if (Number.isNaN(value)) throw new Error(errorText('normalCdfInput', 'normalCdf の第1引数は実数で指定してください。'));
+      return standardNormalCdf(standardized(value, mean, stdev));
     }
 
     function normalInvReal(p, mu = 0, sigma = 1){
-      const probability = Number(p);
-      if (!Number.isFinite(probability)) throw new Error(errorText('normalInvProbability', 'normalInv の確率は有限の実数で指定してください。'));
-      if (probability <= 0) {
-        if (probability === 0) return -Infinity;
-        throw new Error(errorText('normalInvProbabilityRange', 'normalInv の確率は 0 < p < 1 の範囲で指定してください。'));
+      const [mean, stdev] = normalParameters(mu, sigma, 'normalInv');
+      const probabilities = statsProbability(p);
+      if (!probabilities) throw new Error(errorText('normalInvRange', 'normalInv の確率は 0〜1 の範囲で指定してください。'));
+      const [prob, complement] = probabilities;
+      if (prob.isZero()) return -Infinity;
+      if (complement.isZero()) return Infinity;
+      const lower = prob.lte(complement);
+      const tail = lower ? prob : complement;
+      const probability = tail.toNumber();
+      let z;
+      if (probability < 0.02425) {
+        // Acklam's lower-tail approximation; use the actual smaller tail
+        // for either sign, not 1−Number(p).
+        const q = Math.sqrt(-2 * (probability >= 1e-300 ? Math.log(probability) : tail.ln().toNumber()));
+        const num = (((((-7.784894002430293e-3 * q - 0.3223964580411365) * q - 2.400758277161838) * q
+          - 2.549732539343734) * q + 4.374664141464968) * q + 2.938163982698783);
+        const den = ((((7.784695709041462e-3 * q + 0.3224671290700398) * q + 2.445134137142996) * q
+          + 3.754408661907416) * q + 1);
+        z = num / den;
+      } else {
+        const q = tail.minus(0.5).toNumber();
+        const r = q * q;
+        const num = (((((-39.69683028665376 * r + 220.9460984245205) * r - 275.9285104469687) * r
+          + 138.357751867269) * r - 30.66479806614716) * r + 2.506628277459239) * q;
+        const den = ((((-54.47609879822406 * r + 161.5858368580409) * r - 155.6989798598866) * r
+          + 66.80131188771972) * r - 13.28068155288572) * r + 1;
+        z = num / den;
       }
-      if (probability >= 1) {
-        if (probability === 1) return Infinity;
-        throw new Error(errorText('normalInvProbabilityRange', 'normalInv の確率は 0 < p < 1 の範囲で指定してください。'));
+      // Refine in the log domain if either the CDF or its derivative
+      // would underflow; the slope of log CDF is PDF/CDF.
+      if (probability >= 1e-300 && probability < 0.5) {
+        z -= (standardNormalCdf(z) - probability) / (Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI));
+      } else if (probability < 1e-300) {
+        const logCdf = logErfcPositive(-z / Math.SQRT2) - Math.LN2;
+        const slope = Math.exp(-0.5 * z * z - 0.5 * Math.log(2 * Math.PI) - logCdf);
+        z -= (logCdf - tail.ln().toNumber()) / slope;
       }
-      const mean = Number(mu ?? 0);
-      const stdev = Number(sigma ?? 1);
-      if (!Number.isFinite(stdev) || stdev <= 0) throw new Error(errorText('normalInvSigma', 'normalInv の標準偏差は正の実数で指定してください。'));
-      const a = [
-        -3.969683028665376e+01,
-        2.209460984245205e+02,
-        -2.759285104469687e+02,
-        1.383577518672690e+02,
-        -3.066479806614716e+01,
-        2.506628277459239e+00
-      ];
-      const b = [
-        -5.447609879822406e+01,
-        1.615858368580409e+02,
-        -1.556989798598866e+02,
-        6.680131188771972e+01,
-        -1.328068155288572e+01
-      ];
-      const c = [
-        -7.784894002430293e-03,
-        -3.223964580411365e-01,
-        -2.400758277161838e+00,
-        -2.549732539343734e+00,
-        4.374664141464968e+00,
-        2.938163982698783e+00
-      ];
-      const d = [
-        7.784695709041462e-03,
-        3.224671290700398e-01,
-        2.445134137142996e+00,
-        3.754408661907416e+00
-      ];
-      const plow = 0.02425;
-      const phigh = 1 - plow;
-      let q;
-      if (probability < plow) {
-        q = Math.sqrt(-2 * Math.log(probability));
-        const num = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]);
-        const den = ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
-        return mean + stdev * (-num / den);
+      return mean + stdev * (lower ? z : -z);
+    }
+
+    function poissonLogMass(k, rate){
+      if (k < 16) return k * Math.log(rate) - rate - logGammaReal(k + 1);
+      const diff = (rate - k) / k;
+      // Avoid subtracting two ~k*log(k) terms near the mode. The Taylor
+      // series for d−log1p(d) remains accurate even when d is tiny.
+      let deviance;
+      if (Math.abs(diff) < 0.125) {
+        let term = diff * diff;
+        deviance = term / 2;
+        for (let j = 3; j <= 20; j++) {
+          term *= -diff;
+          deviance += term / j;
+        }
+        deviance *= k;
+      } else {
+        deviance = rate - k + k * (Math.log(k) - Math.log(rate));
       }
-      if (probability > phigh) {
-        q = Math.sqrt(-2 * Math.log(1 - probability));
-        const num = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]);
-        const den = ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
-        return mean + stdev * (num / den);
-      }
-      q = probability - 0.5;
-      const r = q * q;
-      const num = (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q;
-      const den = ((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1;
-      return mean + stdev * (num / den);
+      return -deviance - stirlingCorrection(k) - 0.5 * Math.log(2 * Math.PI * k);
     }
 
     function poissonPmfReal(k, lambda){
-      const rate = Number(lambda);
+      const rate = statsReal(lambda);
       if (!Number.isFinite(rate) || rate <= 0) throw new Error(errorText('poissonMean', 'poissonPmf の平均には正の実数を指定してください。'));
-      const count = Math.floor(Number(k));
+      const count = statsInteger(k);
       if (!Number.isFinite(count) || count < 0) throw new Error(errorText('poissonCount', 'poissonPmf の回数には 0 以上の整数を指定してください。'));
-      const logProb = count * Math.log(rate) - rate - logGammaReal(count + 1);
-      return Math.exp(logProb);
+      return Math.exp(poissonLogMass(count, rate));
     }
 
     function poissonCdfReal(k, lambda){
-      const rate = Number(lambda);
+      const rate = statsReal(lambda);
       if (!Number.isFinite(rate) || rate <= 0) throw new Error(errorText('poissonCdfMean', 'poissonCdf の平均には正の実数を指定してください。'));
-      const count = Math.floor(Number(k));
-      if (!Number.isFinite(count) || count < 0) throw new Error(errorText('poissonCdfCount', 'poissonCdf の回数には 0 以上の整数を指定してください。'));
-      let term = Math.exp(-rate);
-      let sum = term;
-      for (let i = 1; i <= count; i++) {
-        term *= rate / i;
+      const count = statsFloor(k);
+      if (count < 0) return 0;
+      if (k === Infinity || (mathRef.isBigNumber(k) && !k.isFinite() && k.isPositive())) return 1;
+      if (!Number.isSafeInteger(count)) throw new Error(errorText('poissonCdfCutoff', 'poissonCdf の上限には安全な範囲の実数を指定してください。'));
+      const descending = count < rate;
+      let i = descending ? count : count + 1;
+      const logMass = poissonLogMass(i, rate);
+      // Start at the largest mass on the chosen side of the mode, then
+      // add relative masses. Even a subnormal boundary mass can contribute.
+      let term = 1;
+      let sum = 1;
+      for (let step = 0; step <= 100000; step++) {
+        const ratio = descending ? i / rate : rate / (i + 1);
+        // At the initial ratio a geometric bound can prove the entire
+        // tail rounds to zero, so far-away thresholds need no iteration.
+        if (step === 0 && ratio < 1
+          && logMass - Math.log1p(-ratio) < Math.log(Number.MIN_VALUE) - Math.LN2) return descending ? 0 : 1;
+        if (ratio < 1 && term * ratio / (1 - ratio) <= sum * Number.EPSILON) {
+          const logTail = logMass + Math.log(sum);
+          return descending ? Math.exp(logTail) : -Math.expm1(logTail);
+        }
+        if (descending) i--;
+        else i++;
+        term *= ratio;
         sum += term;
-        if (term < 1e-16) break;
       }
-      return Math.min(1, sum);
+      throw new Error(errorText('poissonCdfLimit', 'poissonCdf はこの上限と平均では反復上限に達しました。'));
     }
 
-    function binomialPmfReal(k, n, p){
-      const trials = Math.floor(Number(n));
-      if (!Number.isFinite(trials) || trials < 0) throw new Error(errorText('binomialTrials', 'binomialPmf の試行回数には 0 以上の整数を指定してください。'));
-      const successes = Math.floor(Number(k));
-      if (!Number.isFinite(successes) || successes < 0) throw new Error(errorText('binomialSuccesses', 'binomialPmf の成功回数には 0 以上の整数を指定してください。'));
-      if (successes > trials) return 0;
-      const prob = Number(p);
-      if (!Number.isFinite(prob) || prob < 0 || prob > 1) throw new Error(errorText('binomialProbability', 'binomialPmf の成功確率は 0〜1 の範囲で指定してください。'));
-      if (prob === 0) return successes === 0 ? 1 : 0;
-      if (prob === 1) return successes === trials ? 1 : 0;
-      const logCoeff = logGammaReal(trials + 1) - logGammaReal(successes + 1) - logGammaReal(trials - successes + 1);
-      const logProb = logCoeff + successes * Math.log(prob) + (trials - successes) * Math.log(1 - prob);
-      return Math.exp(logProb);
+    const BINOMIAL_MAX_TRIALS = 10000;
+
+    function binomialMass(k, n, p, q){
+      const m = Math.min(k, n - k);
+      let coefficient = 1n;
+      for (let i = 1; i <= m; i++) coefficient = coefficient * BigInt(n - m + i) / BigInt(i);
+      return numericMath.bignumber(coefficient.toString()).times(p.pow(k)).times(q.pow(n - k));
     }
 
-    function binomialCdfReal(k, n, p){
-      const trials = Math.floor(Number(n));
-      if (!Number.isFinite(trials) || trials < 0) throw new Error(errorText('binomialCdfTrials', 'binomialCdf の試行回数には 0 以上の整数を指定してください。'));
-      const successes = Math.floor(Number(k));
-      if (!Number.isFinite(successes) || successes < 0) throw new Error(errorText('binomialCdfSuccesses', 'binomialCdf の成功回数には 0 以上の整数を指定してください。'));
-      const prob = Number(p);
-      if (!Number.isFinite(prob) || prob < 0 || prob > 1) throw new Error(errorText('binomialCdfProbability', 'binomialCdf の成功確率は 0〜1 の範囲で指定してください。'));
-      if (successes >= trials) return 1;
+    function binomialDistribution(k, n, p, cumulative){
+      const name = cumulative ? 'binomialCdf' : 'binomialPmf';
+      const trials = statsInteger(n);
+      if (!Number.isFinite(trials) || trials < 0) {
+        throw new Error(errorText(name + 'Trials', name + ' の試行回数には 0 以上の整数を指定してください。'));
+      }
+      if (trials > BINOMIAL_MAX_TRIALS) throw new Error(errorText('binomialLimit', '二項分布の試行回数は 10000 まで指定できます。'));
+      const probabilities = statsProbability(p);
+      if (!probabilities) throw new Error(errorText(name + 'Probability', name + ' の成功確率は 0〜1 の範囲で指定してください。'));
+      const successes = cumulative ? statsFloor(k) : statsInteger(k);
+      if (Number.isNaN(successes) || (!cumulative && successes < 0)) {
+        throw new Error(errorText(name + 'Successes', name + ' の成功回数には ' + (cumulative ? '実数' : '0 以上の整数') + 'を指定してください。'));
+      }
       if (successes < 0) return 0;
-      let sum = 0;
-      for (let i = 0; i <= successes; i++) {
-        sum += binomialPmfReal(i, trials, prob);
-        if (sum >= 1 - 1e-12) return 1;
+      if (successes > trials) return cumulative ? 1 : 0;
+      if (cumulative && successes === trials) return 1;
+      const [prob, complement] = probabilities;
+      if (prob.isZero()) return successes === 0 || cumulative ? 1 : 0;
+      if (complement.isZero()) return successes === trials ? 1 : 0;
+      if (!cumulative) return binomialMass(successes, trials, prob, complement);
+      const lower = successes < prob.times(trials + 1).floor().toNumber();
+      const tailEnd = lower ? successes : trials - successes - 1;
+      const [a, b] = lower ? [prob, complement] : [complement, prob];
+      const odds = b.div(a);
+      let term = binomialMass(tailEnd, trials, a, b);
+      let sum = term;
+      for (let i = tailEnd; i > 0; i--) {
+        term = term.times(i).times(odds).div(trials - i + 1);
+        const next = sum.plus(term);
+        if (next.eq(sum)) break;
+        sum = next;
       }
-      return Math.min(1, sum);
+      return lower ? sum : numericMath.bignumber(1).minus(sum);
     }
 
     function logitReal(p){
-      const prob = Number(p);
-      if (!Number.isFinite(prob)) throw new Error(errorText('logitFinite', 'logit の引数は有限の実数で指定してください。'));
-      if (prob <= 0 || prob >= 1) {
-        if (prob === 0) return -Infinity;
-        if (prob === 1) return Infinity;
-        throw new Error(errorText('logitRange', 'logit は 0 と 1 の間の値で指定してください。'));
-      }
-      return Math.log(prob / (1 - prob));
+      const probabilities = statsProbability(p);
+      if (!probabilities) throw new Error(errorText('logitRange', 'logit は 0 と 1 の間の値で指定してください。'));
+      const [prob, complement] = probabilities;
+      if (prob.isZero()) return -Infinity;
+      if (complement.isZero()) return Infinity;
+      return prob.ln().minus(complement.ln()).toNumber();
     }
 
     function sigmoidReal(x){
-      const value = Number(x);
-      if (!Number.isFinite(value)) throw new Error(errorText('sigmoidFinite', 'sigmoid の引数は有限の実数で指定してください。'));
-      if (value >= 0) {
-        const expNeg = Math.exp(-value);
-        return 1 / (1 + expNeg);
-      }
+      const value = statsReal(x);
+      if (Number.isNaN(value)) throw new Error(errorText('sigmoidReal', 'sigmoid の引数には実数を指定してください。'));
+      if (!Number.isFinite(value)) return value > 0 ? 1 : 0;
+      if (value >= 0) return 1 / (1 + Math.exp(-value));
       const expPos = Math.exp(value);
       return expPos / (1 + expPos);
+    }
+
+    function adaptRealApproximation(target, value){
+      // Preserve the original double's decimal representation so math.js
+      // can compose it with BigNumbers without an implicit conversion error.
+      // This conversion does not increase the precision of the result.
+      return target === numericMath && typeof value === 'number' && Number.isFinite(value)
+        ? numericMath.bignumber(String(value)) : value;
     }
 
     function bindMath(mathjs){
@@ -3579,371 +3649,109 @@
       };
       applyFractionFallbacks(math);
 
-      function createIntegerParser(target, errorMessage){
-        const isFraction = typeof target.isFraction === 'function' ? target.isFraction.bind(target) : null;
-        const isBigNumber = typeof target.isBigNumber === 'function' ? target.isBigNumber.bind(target) : null;
-        return function parseInteger(value){
-          if (typeof value === 'bigint') {
-            if (value < 0n) throw new Error(errorMessage);
-            return value;
-          }
-          if (typeof value === 'number') {
-            if (!Number.isFinite(value) || value < 0 || Math.floor(value) !== value) {
-              throw new Error(errorMessage);
-            }
-            return BigInt(value);
-          }
-          if (typeof value === 'boolean') {
-            return value ? 1n : 0n;
-          }
-          if (typeof value === 'string') {
-            const trimmed = value.trim();
-            if (!trimmed || !/^[+-]?\d+$/.test(trimmed)) {
-              throw new Error(errorMessage);
-            }
-            const parsed = BigInt(trimmed);
-            if (parsed < 0n) throw new Error(errorMessage);
-            return parsed;
-          }
-          if (isFraction && isFraction(value)) {
-            const sign = value?.s;
-            if (typeof sign === 'bigint') {
-              if (sign < 0n) throw new Error(errorMessage);
-            } else if (typeof sign === 'number') {
-              if (sign < 0) throw new Error(errorMessage);
-            } else if (sign != null) {
-              const coercedSign = Number(sign);
-              if (!Number.isFinite(coercedSign) || coercedSign < 0) {
-                throw new Error(errorMessage);
-              }
-            }
-
-            const denominator = value?.d;
-            let denominatorIsOne = false;
-            if (typeof denominator === 'bigint') {
-              denominatorIsOne = denominator === 1n;
-            } else if (typeof denominator === 'number') {
-              denominatorIsOne = denominator === 1;
-            } else if (typeof denominator === 'string') {
-              try {
-                denominatorIsOne = BigInt(denominator.trim()) === 1n;
-              } catch {
-                denominatorIsOne = false;
-              }
-            } else if (denominator && typeof denominator.valueOf === 'function') {
-              const primitive = denominator.valueOf();
-              if (typeof primitive === 'bigint') {
-                denominatorIsOne = primitive === 1n;
-              } else if (typeof primitive === 'number') {
-                denominatorIsOne = primitive === 1;
-              } else if (typeof primitive === 'string') {
-                try {
-                  denominatorIsOne = BigInt(primitive.trim()) === 1n;
-                } catch {
-                  denominatorIsOne = false;
-                }
-              }
-            } else if (denominator == null) {
-              denominatorIsOne = true;
-            }
-
-            if (!denominatorIsOne) {
-              throw new Error(errorMessage);
-            }
-
-            const numerator = value?.n;
-            if (typeof numerator === 'bigint') {
-              if (numerator < 0n) throw new Error(errorMessage);
-              return numerator;
-            }
-            if (typeof numerator === 'number') {
-              if (!Number.isFinite(numerator) || numerator < 0 || Math.floor(numerator) !== numerator) {
-                throw new Error(errorMessage);
-              }
-              return BigInt(numerator);
-            }
-            if (typeof numerator === 'string') {
-              const trimmed = numerator.trim();
-              if (!trimmed || !/^[+-]?\d+$/.test(trimmed)) {
-                throw new Error(errorMessage);
-              }
-              const parsed = BigInt(trimmed);
-              if (parsed < 0n) throw new Error(errorMessage);
-              return parsed;
-            }
-            if (numerator && typeof numerator.valueOf === 'function' && numerator.valueOf() !== numerator) {
-              return parseInteger(numerator.valueOf());
-            }
-            if (value && typeof value.valueOf === 'function' && value.valueOf() !== value) {
-              return parseInteger(value.valueOf());
-            }
-            const asString = typeof value.toString === 'function' ? value.toString().trim() : '';
-            if (!asString || !/^[+-]?\d+$/.test(asString)) {
-              throw new Error(errorMessage);
-            }
-            const parsed = BigInt(asString);
-            if (parsed < 0n) throw new Error(errorMessage);
-            return parsed;
-          }
-          if (isBigNumber && isBigNumber(value)) {
-            if (typeof value.isFinite === 'function' && !value.isFinite()) {
-              throw new Error(errorMessage);
-            }
-            if (typeof value.isInteger === 'function' && !value.isInteger()) {
-              throw new Error(errorMessage);
-            }
-            if (typeof value.isNegative === 'function' && value.isNegative()) {
-              throw new Error(errorMessage);
-            }
-            const raw = value.toString();
-            const normalized = /[eE\.]/.test(raw)
-              ? (typeof value.toFixed === 'function' ? value.toFixed(0) : raw)
-              : raw;
-            const trimmed = String(normalized).trim();
-            if (!trimmed || !/^[+-]?\d+$/.test(trimmed)) {
-              throw new Error(errorMessage);
-            }
-            const parsed = BigInt(trimmed);
-            if (parsed < 0n) throw new Error(errorMessage);
-            return parsed;
-          }
-          if (value && typeof value.valueOf === 'function' && value.valueOf() !== value) {
-            return parseInteger(value.valueOf());
-          }
-          throw new Error(errorMessage);
-        };
-      }
-
-      function convertBigIntToPreferred(target, value, preferFraction){
-        if (preferFraction && typeof target.fraction === 'function') {
-          try { return target.fraction(value.toString()); } catch {}
-        }
-        if (typeof target.bignumber === 'function') {
-          try { return target.bignumber(value.toString()); } catch {}
-        }
-        const asNumber = Number(value);
-        if (Number.isSafeInteger(asNumber)) {
-          return asNumber;
-        }
-        return value.toString();
-      }
-
       function mapStructure(target, input, mapper){
         if (Array.isArray(input)) {
           return input.map(item => mapStructure(target, item, mapper));
         }
-        if (typeof target.isMatrix === 'function' && target.isMatrix(input)) {
-          return input.map(item => mapStructure(target, item, mapper));
-        }
+        if (target.isMatrix(input)) return input.map(item => mapper(item));
         return mapper(input);
       }
 
-      const factorialBigInt = (n) => {
-        if (n <= 1n) return 1n;
-        let result = 1n;
-        for (let i = 2n; i <= n; i++) {
-          result *= i;
+      function exactInteger(value, name, errorKey){
+        const pair = (typeof value === 'number' && !Number.isSafeInteger(value))
+          ? null : exactRational(value);
+        if (pair && pair[0] >= 0n && pair[0] % pair[1] === 0n) {
+          const integer = pair[0] / pair[1];
+          if (integer >= EXACT_MAGNITUDE_LIMIT) throw exactLimitError();
+          return integer;
         }
-        return result;
-      };
+        throw new Error(errorText(errorKey, name + ' の引数には 0 以上の整数を指定してください。'));
+      }
 
-      const permutationsBigInt = (n, k) => {
-        if (k === 0n) return 1n;
-        let result = 1n;
-        for (let i = 0n; i < k; i++) {
-          result *= (n - i);
-        }
-        return result;
-      };
-
-      const combinationsBigInt = (n, k) => {
-        if (k === 0n) return 1n;
+      // Products increase monotonically. Bound both the number of terms and the
+      // exact accumulator before formatting or handing it back to math.js.
+      function integerProduct(n, k, combination = false){
+        if (k > EXACT_FACTOR_LIMIT) throw exactLimitError();
         let result = 1n;
         for (let i = 1n; i <= k; i++) {
-          result = (result * (n - k + i)) / i;
+          result *= n - k + i;
+          if (combination) result /= i;
+          if (result >= EXACT_MAGNITUDE_LIMIT) throw exactLimitError();
         }
         return result;
-      };
-
-      function convertFactorialInputToNumber(value, target){
-        if (value == null) {
-          throw new Error(errorText('factorialNumeric', 'factorial の引数には数値を指定してください。'));
-        }
-        if (typeof value === 'number') {
-          return value;
-        }
-        if (typeof value === 'bigint') {
-          const numeric = Number(value);
-          if (!Number.isFinite(numeric)) {
-            throw new Error(errorText('factorialFinite', 'factorial の引数には有限の実数を指定してください。'));
-          }
-          return numeric;
-        }
-        if (typeof value === 'boolean') {
-          return value ? 1 : 0;
-        }
-        if (typeof value === 'string') {
-          const trimmed = value.trim();
-          if (!trimmed) {
-            throw new Error(errorText('factorialNumeric', 'factorial の引数には数値を指定してください。'));
-          }
-          const parsed = Number(trimmed);
-          if (!Number.isFinite(parsed)) {
-            throw new Error(errorText('factorialFinite', 'factorial の引数には有限の実数を指定してください。'));
-          }
-          return parsed;
-        }
-        if (target?.isFraction?.(value)) {
-          return value.valueOf();
-        }
-        if (target?.isBigNumber?.(value)) {
-          return value.toNumber();
-        }
-        if (target?.isComplex?.(value)) {
-          throw new Error(errorText('factorialReal', 'factorial の引数には実数を指定してください。'));
-        }
-        if (value && typeof value.valueOf === 'function' && value.valueOf() !== value) {
-          return convertFactorialInputToNumber(value.valueOf(), target);
-        }
-        throw new Error(errorText('factorialNumeric', 'factorial の引数には数値を指定してください。'));
       }
 
-      function installFactorialFallback(target, preferFraction){
-        if (!target || typeof target.factorial !== 'function') return;
-        const original = target.factorial;
-        const parseInteger = createIntegerParser(target, errorText('factorialNonNegativeInteger', 'factorial の引数には 0 以上の整数を指定してください。'));
-        const convertResult = (value) => convertBigIntToPreferred(target, value, preferFraction);
-        const compute = (value) => {
-          let parsedInt = null;
-          try {
-            parsedInt = parseInteger(value);
-          } catch {
-            parsedInt = null;
-          }
-          if (parsedInt != null) {
-            return convertResult(factorialBigInt(parsedInt));
-          }
-          const numericValue = convertFactorialInputToNumber(value, target);
-          if (!Number.isFinite(numericValue)) {
-            throw new Error(errorText('factorialFinite', 'factorial の引数には有限の実数を指定してください。'));
-          }
-          if (numericValue < -1) {
-            throw new Error(errorText('factorialGreaterThanMinusOne', 'factorial の引数は -1 より大きい実数を指定してください。'));
-          }
-          const rounded = Math.round(numericValue);
-          if (Math.abs(numericValue - rounded) < 1e-12) {
-            if (rounded < 0) {
-              throw new Error(errorText('factorialNegativeInteger', 'factorial は負の整数では定義されません。'));
-            }
-            return convertResult(factorialBigInt(BigInt(rounded)));
-          }
-          const gammaInput = numericValue + 1;
-          if (gammaInput <= 0) {
-            throw new Error(errorText('factorialGreaterThanMinusOne', 'factorial の引数は -1 より大きい実数を指定してください。'));
-          }
-          const gammaValue = gammaReal(gammaInput);
-          if (!Number.isFinite(gammaValue)) {
-            return gammaValue;
-          }
-          return gammaValue;
-        };
-        target.factorial = function(value){
-          try {
-            return original.call(target, value);
-          } catch {
-            return mapStructure(target, value, compute);
-          }
-        };
-      }
+      const circularInputs = ['sin', 'cos', 'tan', 'csc', 'sec', 'cot'];
+      const circularOutputs = ['asin', 'acos', 'atan', 'acsc', 'asec', 'acot', 'atan2'];
+      const hyperbolics = ['sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
+        'sech', 'csch', 'coth', 'asech', 'acsch', 'acoth'];
 
-      function installPermutationCombinationFallback(target, preferFraction){
-        if (!target) return;
-        if (typeof target.permutations === 'function') {
-          const originalPerm = target.permutations;
-          const parseInteger = createIntegerParser(target, errorText('permutationsInteger', 'permutations の引数には 0 以上の整数を指定してください。'));
-          const convertResult = (value) => convertBigIntToPreferred(target, value, preferFraction);
-          const invalidRangeError = new Error(errorText('permutationsRange', 'permutations の第2引数は第1引数以下の整数で指定してください。'));
-          const computePerm = (nVal, kVal) => {
-            const nInt = parseInteger(nVal);
-            const kInt = kVal == null ? nInt : parseInteger(kVal);
-            if (kInt > nInt) throw invalidRangeError;
-            return convertResult(permutationsBigInt(nInt, kInt));
-          };
-          target.permutations = function(nVal, kVal){
-            try {
-              return originalPerm.call(target, nVal, kVal);
-            } catch (err) {
-              if (!fractionBigNumberPattern.test(err?.message || '')) {
-                throw err;
-              }
-              return mapStructure(target, nVal, item => computePerm(item, kVal));
-            }
-          };
-        }
-        if (typeof target.combinations === 'function') {
-          const originalComb = target.combinations;
-          const parseInteger = createIntegerParser(target, errorText('combinationsInteger', 'combinations の引数には 0 以上の整数を指定してください。'));
-          const convertResult = (value) => convertBigIntToPreferred(target, value, preferFraction);
-          const invalidRangeError = new Error(errorText('combinationsRange', 'combinations の第2引数は第1引数以下の整数で指定してください。'));
-          const missingArgError = new Error(errorText('combinationsSecondArg', 'combinations の第2引数には 0 以上の整数を指定してください。'));
-          const computeComb = (nVal, kVal) => {
-            if (kVal == null) throw missingArgError;
-            const nInt = parseInteger(nVal);
-            const kInt = parseInteger(kVal);
-            if (kInt > nInt) throw invalidRangeError;
-            const useK = kInt > nInt - kInt ? nInt - kInt : kInt;
-            return convertResult(combinationsBigInt(nInt, useK));
-          };
-          target.combinations = function(nVal, kVal){
-            try {
-              return originalComb.call(target, nVal, kVal);
-            } catch (err) {
-              if (!fractionBigNumberPattern.test(err?.message || '')) {
-                throw err;
-              }
-              return mapStructure(target, nVal, item => computeComb(item, kVal));
-            }
-          };
-        }
-      }
-
-      installFactorialFallback(math, true);
-      installFactorialFallback(numericMath, false);
-      installPermutationCombinationFallback(math, true);
-      installPermutationCombinationFallback(numericMath, false);
-
-      const trigNames = [
-        ['sin', true, false], ['cos', true, false], ['tan', true, false],
-        ['asin', false, true], ['acos', false, true], ['atan', false, true],
-        ['sinh', true, false], ['cosh', true, false], ['tanh', true, false],
-        ['asinh', false, true], ['acosh', false, true], ['atanh', false, true],
-        ['csc', true, false], ['sec', true, false], ['cot', true, false],
-        ['acsc', false, true], ['asec', false, true], ['acot', false, true]
-      ];
+      // Capture the original functions once so both typed math contexts can
+      // use the same arithmetic without their wrappers recursing into each other.
+      const trigBase = Object.fromEntries([...circularInputs, ...circularOutputs, ...hyperbolics]
+        .map(name => [name, numericMath[name].bind(numericMath)]));
+      const toPreciseScalar = value => mathRef.isFraction(value)
+        ? numericMath.divide(numericMath.bignumber(String(value.s * value.n)), numericMath.bignumber(String(value.d)))
+        : value;
+      const inDegrees = value => numericMath.isComplex(value)
+        ? numericMath.multiply(value, 180 / Math.PI)
+        : numericMath.divide(numericMath.multiply(toPreciseScalar(value), numericMath.bignumber(180)), numericMath.pi);
+      const inRadians = value => numericMath.isComplex(value)
+        ? numericMath.multiply(value, Math.PI / 180)
+        : numericMath.divide(numericMath.multiply(toPreciseScalar(value), numericMath.pi), numericMath.bignumber(180));
+      const angleUnit = numericMath.unit('rad');
 
       function createMathOverrides(targetMath, numericPeer){
         if (!targetMath) return {};
 
-        const radianContext = targetMath || numericPeer;
-        const toRadians = value => radianContext.multiply(value, radianContext.divide(radianContext.pi, 180));
-        const fromRadians = value => radianContext.multiply(value, radianContext.divide(180, radianContext.pi));
-
         const overrides = {};
-        overrides.baseDecode = function(value, base){
-          const radix = ensureRadix(base);
-          return decodeBaseValue(value, radix);
+        const resultFromRatio = ([num, den]) => {
+          if (targetMath === math) return targetMath.fraction(num, den);
+          const numerator = targetMath.bignumber(String(num));
+          return den === 1n ? numerator : targetMath.divide(numerator, targetMath.bignumber(String(den)));
         };
-        overrides.baseEncode = function(value, base, precision){
+        const resultFromInteger = n => resultFromRatio([n, 1n]);
+        overrides.factorial = value => mapStructure(targetMath, value, item => {
+          const n = exactInteger(item, 'factorial', 'factorialNonNegativeInteger');
+          return resultFromInteger(integerProduct(n, n));
+        });
+        overrides.permutations = (value, count) => mapStructure(targetMath, value, item => {
+          const n = exactInteger(item, 'permutations', 'permutationsInteger');
+          const k = count === undefined ? n : exactInteger(count, 'permutations', 'permutationsInteger');
+          if (k > n) {
+            throw new Error(errorText('permutationsRange', 'permutations の第2引数は第1引数以下の整数で指定してください。'));
+          }
+          return resultFromInteger(integerProduct(n, k));
+        });
+        overrides.combinations = (value, count) => mapStructure(targetMath, value, item => {
+          if (count === undefined) {
+            throw new Error(errorText('combinationsSecondArg', 'combinations の第2引数には 0 以上の整数を指定してください。'));
+          }
+          const n = exactInteger(item, 'combinations', 'combinationsInteger');
+          const k = exactInteger(count, 'combinations', 'combinationsInteger');
+          if (k > n) {
+            throw new Error(errorText('combinationsRange', 'combinations の第2引数は第1引数以下の整数で指定してください。'));
+          }
+          return resultFromInteger(integerProduct(n, k > n - k ? n - k : k, true));
+        });
+        overrides.baseDecode = (value, base) => {
           const radix = ensureRadix(base);
-          const prec = clampRadixPrecision(precision);
-          return convertDecimalToRadix(value, radix, prec);
+          return mapStructure(targetMath, value, item => resultFromRatio(parseRadixText(item, radix)));
         };
-        overrides.baseConvert = function(value, fromBase, toBase, precision){
+        overrides.baseEncode = (value, base, precision) => {
+          const radix = ensureRadix(base);
+          const digits = clampRadixPrecision(precision);
+          return mapStructure(targetMath, value, item => {
+            const pair = exactRational(item);
+            if (!pair) throw new Error(errorText('notFinite', '有限の数値ではありません。'));
+            return encodeRadix(pair, radix, digits);
+          });
+        };
+        overrides.baseConvert = (value, fromBase, toBase, precision) => {
           const from = ensureRadix(fromBase);
           const to = ensureRadix(toBase);
-          const prec = clampRadixPrecision(precision);
-          const decimal = decodeBaseValue(value, from);
-          return convertDecimalToRadix(decimal, to, prec);
+          const digits = clampRadixPrecision(precision);
+          return mapStructure(targetMath, value, item => encodeRadix(parseRadixText(item, from), to, digits));
         };
         overrides.ln = function(value){
           const logContext = (targetMath && typeof targetMath.log === 'function')
@@ -3954,206 +3762,149 @@
           }
           return logContext.log(value);
         };
-        overrides.integral = function(expr, variable, lower, upper, options){
-          const varName = normalizeVariableName(variable);
-          const hasLower = lower != null;
-          const hasUpper = upper != null;
-          if (hasLower || hasUpper) {
-            if (!hasLower || !hasUpper) {
-              throw new Error(errorText('integralBounds', '定積分を求める場合は下限と上限を両方指定してください。'));
+        function rawCalculation(handler){
+          function invoke(args, injectedMath, rawScope){
+            if (!Array.isArray(args) || !injectedMath) {
+              // Direct JS calls do not supply a math.js scope.
+              return handler(Array.from(arguments), buildEvalScope());
             }
-            const lowerVal = evaluateMathArgument(lower);
-            const upperVal = evaluateMathArgument(upper);
-            const optionValue = options != null ? evaluateMathArgument(options) : options;
-            const normalizedOptions = optionValue && typeof optionValue === 'object' ? optionValue : {};
-            return numericIntegrate(expr, varName, lowerVal, upperVal, normalizedOptions);
+            return handler(args, buildEvalScope(rawScope));
           }
-          return integrateExpressionSymbolic(expr, varName);
-        };
-        overrides.integral.rawArgs = true;
-        trigNames.forEach(([name, convertIn, convertOut]) => {
-          const baseFn = targetMath[name]?.bind(targetMath);
-          if (typeof baseFn !== 'function') return;
-          overrides[name] = function(...args){
-            let processed = args;
-            if (!radianMode && convertIn) {
-              processed = args.map(arg => {
-                if (targetMath.typeOf?.(arg) === 'Matrix' || Array.isArray(arg)) {
-                  return targetMath.map(arg, item => toRadians(item));
-                }
-                return toRadians(arg);
-              });
-            }
-            let result = baseFn(...processed);
-            if (!radianMode && convertOut) {
-              if (targetMath.typeOf?.(result) === 'Matrix' || Array.isArray(result)) {
-                return targetMath.map(result, item => fromRadians(item));
+          invoke.rawArgs = true;
+          return invoke;
+        }
+        const expressionArg = (node, local) => unwrapRawArg(node, local, { allowNode: true });
+        const variableArg = (node, local) => unwrapRawArg(node, local, { preserveSymbolName: true });
+        const valueArg = (node, local) => unwrapRawArg(node, local);
+
+        overrides.simplify = rawCalculation(([expr, substitutions], local) => {
+          const node = parseCalculationExpression(expressionArg(expr, local), targetMath);
+          const values = substitutions === undefined ? {} : valueArg(substitutions, local);
+          return simplifySymbolic(node, values);
+        });
+        overrides.derivative = rawCalculation(([expr, variable], local) =>
+          symbolicDerivative(expressionArg(expr, local), variableArg(variable, local)));
+        overrides.integral = rawCalculation(([expr, variable, lower, upper, options], local) => {
+          const body = expressionArg(expr, local), name = variableArg(variable, local);
+          if (lower === undefined && upper === undefined) return integrateExpressionSymbolic(body, name, local);
+          if (lower === undefined || upper === undefined) {
+            throw new Error(errorText('integralBounds', '定積分を求める場合は下限と上限を両方指定してください。'));
+          }
+          return numericIntegrate(body, name, valueArg(lower, local), valueArg(upper, local), valueArg(options, local), local);
+        });
+        overrides.integrate = overrides.integral;
+        [...circularInputs, ...circularOutputs, ...hyperbolics].forEach(name => {
+          const takesAngle = circularInputs.includes(name);
+          const returnsAngle = circularOutputs.includes(name);
+          const convertInput = value => {
+            if (mathRef.isUnit(value)) {
+              if (!takesAngle || !value.equalBase(angleUnit) || value.value == null) {
+                throw new Error(errorText('angleInput', '三角関数に渡せる単位付きの値は、明示的な角度だけです。'));
               }
-              result = fromRadians(result);
+              if (!mathRef.isFraction(value.value)) return value;
+              // Recreate the original angle in the BigNumber context instead
+              // of scaling an already converted radian value twice.
+              const units = value.formatUnits();
+              return numericMath.unit(toPreciseScalar(value.toNumeric(units)), units);
             }
-            return result;
+            return takesAngle && !radianMode ? inRadians(value) : toPreciseScalar(value);
           };
+          const convertOutput = result => returnsAngle && !radianMode
+            ? mapStructure(numericMath, result, inDegrees) : result;
+          if (name === 'atan2') {
+            // Keep math.js's shape checks and paired/scalar broadcasting.
+            overrides[name] = (y, x) => convertOutput(trigBase[name](
+              mapStructure(numericMath, y, convertInput), mapStructure(numericMath, x, convertInput)
+            ));
+          } else {
+            overrides[name] = value => mapStructure(numericMath, value, item => (
+              convertOutput(trigBase[name](convertInput(item)))
+            ));
+          }
         });
 
         overrides.tetra = function(base, height){
           const result = computeTetration(base, height);
-          return result;
+          return Array.isArray(result) ? resultFromRatio(result) : result;
         };
         overrides.slog = function(base, value){
           return computeSlog(base, value);
         };
         overrides.gamma = function(x){
-          return gammaReal(x);
+          return mapStructure(targetMath, x, value => adaptRealApproximation(targetMath, gammaReal(value)));
         };
         overrides.beta = function(a, b){
-          return mapStructure(targetMath, a, left => mapStructure(targetMath, b, right => betaReal(left, right)));
+          return mapStructure(targetMath, a, left => mapStructure(targetMath, b, right => adaptRealApproximation(targetMath, betaReal(left, right))));
         };
-        overrides.taylorSeries = function taylorSeriesWrapper(args, injectedMath, rawScope){
-          if (Array.isArray(args)) {
-            const evalScope = buildEvalScope(rawScope);
-            const exprArg = unwrapRawArg(args[0], evalScope, { allowNode: true });
-            const variableArg = unwrapRawArg(args[1], evalScope, { allowNode: false, preserveSymbolName: true });
-            const orderArg = unwrapRawArg(args[2], evalScope, { allowNode: false });
-            const centerArg = unwrapRawArg(args[3], evalScope, { allowNode: false });
-            return computeTaylorSeries(exprArg, variableArg, orderArg, centerArg);
-          }
-          return computeTaylorSeries(args, injectedMath, rawScope, arguments[3]);
-        };
-        overrides.taylorSeries.rawArgs = true;
-
-        overrides.numericIntegrate = function numericIntegrateWrapper(args, injectedMath, rawScope){
-          if (Array.isArray(args)) {
-            const evalScope = buildEvalScope(rawScope);
-            const exprArg = unwrapRawArg(args[0], evalScope, { allowNode: true });
-            const variableArg = unwrapRawArg(args[1], evalScope, { allowNode: false, preserveSymbolName: true });
-            const lowerArg = unwrapRawArg(args[2], evalScope, { allowNode: false });
-            const upperArg = unwrapRawArg(args[3], evalScope, { allowNode: false });
-            const optionsArg = unwrapRawArg(args[4], evalScope, { allowNode: false });
-            return numericIntegrate(exprArg, variableArg, lowerArg, upperArg, optionsArg);
-          }
-          return numericIntegrate(args, injectedMath, rawScope, arguments[3], arguments[4]);
-        };
-        overrides.numericIntegrate.rawArgs = true;
-
-        overrides.solveEq = function solveEqWrapper(args, injectedMath, rawScope){
-          if (Array.isArray(args)) {
-            const evalScope = buildEvalScope(rawScope);
-            const exprArg = unwrapRawArg(args[0], evalScope, { allowNode: true });
-            const exprValue = isMathNode(exprArg) ? exprArg.toString({ parenthesis: 'auto' }) : exprArg;
-            const variableArg = unwrapRawArg(args[1], evalScope, { allowNode: false, preserveSymbolName: true });
-            const guessArg = unwrapRawArg(args[2], evalScope, { allowNode: false });
-            const optionsArg = unwrapRawArg(args[3], evalScope, { allowNode: false });
-            return newtonSolve(exprValue, variableArg, guessArg, optionsArg);
-          }
-          return newtonSolve(args, injectedMath, rawScope, arguments[3]);
-        };
-        overrides.solveEq.rawArgs = true;
-
-        overrides.solveSystem = function solveSystemWrapper(args, injectedMath, rawScope){
-          if (Array.isArray(args)) {
-            const evalScope = buildEvalScope(rawScope);
-            const equationsRaw = unwrapRawArg(args[0], evalScope, { allowNode: true });
-            const equationsArg = Array.isArray(equationsRaw)
-              ? equationsRaw.map(item => isMathNode(item) ? item.toString({ parenthesis: 'auto' }) : item)
-              : (isMathNode(equationsRaw) ? equationsRaw.toString({ parenthesis: 'auto' }) : equationsRaw);
-            const variablesArg = unwrapRawArg(args[1], evalScope, { allowNode: false, preserveSymbolName: true });
-            const guessArg = unwrapRawArg(args[2], evalScope, { allowNode: false });
-            const optionsArg = unwrapRawArg(args[3], evalScope, { allowNode: false });
-            return newtonSystem(equationsArg, variablesArg, guessArg, optionsArg);
-          }
-          return newtonSystem(args, injectedMath, rawScope, arguments[3]);
-        };
-        overrides.solveSystem.rawArgs = true;
-
-        overrides.solveLinear = function(matrix, vector){
-          return solveLinearSystem(matrix, vector);
-        };
-        overrides.minimize = function minimizeWrapper(args, injectedMath, rawScope){
-          if (Array.isArray(args)) {
-            const evalScope = buildEvalScope(rawScope);
-            const exprArg = unwrapRawArg(args[0], evalScope, { allowNode: true });
-            const variableArg = unwrapRawArg(args[1], evalScope, { allowNode: false, preserveSymbolName: true });
-            const guessArg = unwrapRawArg(args[2], evalScope, { allowNode: false });
-            const optionsArg = unwrapRawArg(args[3], evalScope, { allowNode: false });
-            return optimize(exprArg, variableArg, guessArg, optionsArg, false);
-          }
-          return optimize(args, injectedMath, rawScope, arguments[3], false);
-        };
-        overrides.minimize.rawArgs = true;
-
-        overrides.maximize = function maximizeWrapper(args, injectedMath, rawScope){
-          if (Array.isArray(args)) {
-            const evalScope = buildEvalScope(rawScope);
-            const exprArg = unwrapRawArg(args[0], evalScope, { allowNode: true });
-            const variableArg = unwrapRawArg(args[1], evalScope, { allowNode: false, preserveSymbolName: true });
-            const guessArg = unwrapRawArg(args[2], evalScope, { allowNode: false });
-            const optionsArg = unwrapRawArg(args[3], evalScope, { allowNode: false });
-            return optimize(exprArg, variableArg, guessArg, optionsArg, true);
-          }
-          return optimize(args, injectedMath, rawScope, arguments[3], true);
-        };
-        overrides.maximize.rawArgs = true;
+        overrides.taylorSeries = rawCalculation(([expr, variable, order, center], local) =>
+          computeTaylorSeries(expressionArg(expr, local), variableArg(variable, local), valueArg(order, local), valueArg(center, local), local));
+        overrides.numericIntegrate = rawCalculation(([expr, variable, lower, upper, options], local) =>
+          numericIntegrate(expressionArg(expr, local), variableArg(variable, local), valueArg(lower, local), valueArg(upper, local), valueArg(options, local), local));
+        overrides.solveEq = rawCalculation(([expr, variable, guess, options], local) =>
+          newtonSolve(expressionArg(expr, local), variableArg(variable, local), valueArg(guess, local), valueArg(options, local), local));
+        overrides.solveSystem = rawCalculation(([equations, variables, guess, options], local) =>
+          newtonSystem(expressionArg(equations, local), variableArg(variables, local), valueArg(guess, local), valueArg(options, local), local));
+        overrides.solveLinear = solveLinearSystem;
+        overrides.minimize = rawCalculation(([expr, variable, guess, options], local) =>
+          optimize(expressionArg(expr, local), variableArg(variable, local), valueArg(guess, local), valueArg(options, local), local));
+        overrides.maximize = rawCalculation(([expr, variable, guess, options], local) =>
+          optimize(expressionArg(expr, local), variableArg(variable, local), valueArg(guess, local), valueArg(options, local), local, true));
         overrides.digamma = function(x){
-          return digammaReal(x);
+          return mapStructure(targetMath, x, value => adaptRealApproximation(targetMath, digammaReal(value)));
         };
         overrides.polygamma = function(order, x){
-          return polygammaReal(order, x);
+          return mapStructure(targetMath, x, value => adaptRealApproximation(targetMath, polygammaReal(order, value)));
         };
         overrides.harmonic = function(n, r){
-          return harmonicNumber(n, r);
+          return mapStructure(targetMath, n, value => adaptRealApproximation(targetMath, harmonicNumber(value, r)));
         };
         overrides.zeta = function(s, terms){
-          return riemannZeta(s, terms);
+          return mapStructure(targetMath, s, value => adaptRealApproximation(targetMath, riemannZeta(value, terms)));
         };
         overrides.logGamma = function(x){
-          return logGammaReal(x);
+          return mapStructure(targetMath, x, value => adaptRealApproximation(targetMath, logGammaReal(value)));
         };
         overrides.lambertW = function(x, branch){
-          return lambertWReal(x, branch);
+          return mapStructure(targetMath, x, value => adaptRealApproximation(targetMath, lambertWReal(value, branch)));
         };
         overrides.normalPdf = function(x, mu, sigma){
-          return normalPdfReal(x, mu, sigma);
+          return adaptRealApproximation(targetMath, normalPdfReal(x, mu, sigma));
         };
         overrides.normalCdf = function(x, mu, sigma){
-          return normalCdfReal(x, mu, sigma);
+          return adaptRealApproximation(targetMath, normalCdfReal(x, mu, sigma));
         };
         overrides.normalInv = function(p, mu, sigma){
-          return normalInvReal(p, mu, sigma);
+          return adaptRealApproximation(targetMath, normalInvReal(p, mu, sigma));
         };
         overrides.poissonPmf = function(k, lambda){
-          return poissonPmfReal(k, lambda);
+          return adaptRealApproximation(targetMath, poissonPmfReal(k, lambda));
         };
         overrides.poissonCdf = function(k, lambda){
-          return poissonCdfReal(k, lambda);
+          return adaptRealApproximation(targetMath, poissonCdfReal(k, lambda));
         };
         overrides.binomialPmf = function(k, n, p){
-          return binomialPmfReal(k, n, p);
+          return binomialDistribution(k, n, p, false);
         };
         overrides.binomialCdf = function(k, n, p){
-          return binomialCdfReal(k, n, p);
+          return binomialDistribution(k, n, p, true);
         };
         overrides.logit = function(p){
-          return logitReal(p);
+          return adaptRealApproximation(targetMath, logitReal(p));
         };
         overrides.sigmoid = function(x){
-          return sigmoidReal(x);
+          return adaptRealApproximation(targetMath, sigmoidReal(x));
+        };
+        overrides.erf = function(x){
+          return mapStructure(targetMath, x, value => adaptRealApproximation(targetMath, erfReal(value)));
         };
         overrides.erfc = function(x){
-          const subtractContext = (targetMath && typeof targetMath.subtract === 'function')
-            ? targetMath
-            : numericPeer;
-          const erfContext = (targetMath && typeof targetMath.erf === 'function')
-            ? targetMath
-            : numericPeer;
-          if (!subtractContext || !erfContext) {
-            throw new Error(errorText('erfcUnavailable', 'erfc は現在利用できません。'));
-          }
-          const one = typeof subtractContext.bignumber === 'function'
-            ? subtractContext.bignumber(1)
-            : 1;
-          const erfValue = erfContext.erf(x);
-          return subtractContext.subtract(one, erfValue);
+          return mapStructure(targetMath, x, value => adaptRealApproximation(targetMath, erfcReal(value)));
         };
+
+        // Integer-order real Bessel functions, evaluated at binary64 precision.
+        for (const kind of ['j', 'y', 'i', 'k']) {
+          overrides[`bessel${kind}`] = (order, x) => adaptRealApproximation(targetMath, besselInteger(kind, order, x, targetMath));
+        }
 
         return overrides;
       }
@@ -4170,149 +3921,347 @@
       updateExpressionPreview();
     }
 
-    function evaluateExpression(){
-      if (!math) {
-        notifyStatusKey('engineWaiting', '数学エンジンの初期化を待っています…');
-        return;
+    function besselInteger(kind, order, value, engine){
+      const real = v => {
+        if (typeof v === 'number' || engine.isBigNumber?.(v) || engine.isFraction?.(v)) return Number(v.valueOf());
+        return NaN;
+      };
+      const n = real(order), x = real(value);
+      const exactOrder = engine.isBigNumber?.(order) ? order.isInteger()
+        : engine.isFraction?.(order) ? order.d === 1n || order.d === 1
+        : Number.isInteger(order);
+      const mayBeZero = kind === 'j' || kind === 'i';
+      if (!exactOrder || n < 0 || n > 12 || !Number.isFinite(x)
+        || x > 12 || (!(mayBeZero && x === 0) && x < 1e-9)) {
+        throw new RangeError(`Bessel ${kind.toUpperCase()}: n = 0–12 (integer), ${mayBeZero ? 'x = 0 or ' : ''}1e-9 ≤ x ≤ 12.`);
       }
-      const rawExpr = expressionMode === 'pretty'
-        ? (expressionInputPretty?.value || '')
-        : (expressionInputClassic?.value || '');
-      const displayExpr = (rawExpr || '').trim();
-      const expr = convertPrettyToAscii(rawExpr).trim();
-      if (expressionMode === 'pretty' && expressionInputClassic) {
-        expressionInputClassic.value = expr;
-      }
-      if (!expr) {
-        notifyStatusKey('enterExpression', '式を入力してください。');
-        return;
-      }
-      try {
-        const node = math.parse(expr);
-        const result = node.evaluate(scope);
-        scope.ans = result;
-        let symbolic = formatValue(result);
-        try {
-          const simplified = math.simplify(node, scope, { exactFractions: true });
-          const restored = restoreSpecialFunctionNodes(simplified);
-          const simplifiedText = beautifySymbols(restored.toString({ parenthesis: 'auto' }));
-          if (simplifiedText) {
-            symbolic = simplifiedText;
-          }
-        } catch {}
-        let approxValue;
-        try {
-          const approxScope = buildNumericScope(scope);
-          approxValue = numericMath ? numericMath.evaluate(expr, approxScope) : result;
-        } catch {
-          approxValue = result;
+      if (x === 0) return n === 0 ? 1 : 0;
+      if (kind === 'k') {
+        // DLMF 10.32.9. Positive integrand; at t=32 the omitted tail is negligible
+        // throughout the restricted domain above, even for n=12 and x=1e-9.
+        const h = 1 / 32;
+        let weighted = 0;
+        for (let k = 0; k <= 1024; k++) {
+          const t = h * k;
+          const weight = k === 0 || k === 1024 ? 1 : k % 2 === 0 ? 2 : 4;
+          weighted += weight * Math.exp(-x * Math.cosh(t)) * Math.cosh(n * t);
         }
-        setResults(symbolic, approxValue);
-        const historyExpr = expressionMode === 'pretty'
-          ? (displayExpr || expr)
-          : convertAsciiToPretty(displayExpr || expr);
-        const approxDisplay = approxResultEl?.dataset?.rawValue ?? formatApproxValue(approxValue);
-        const entry = { expr: historyExpr, symbolic, approx: approxDisplay };
-        history.push(entry);
-        latestHistoryEntry = entry;
-        updateHistory();
-        updateVariables();
-        totalComputations += 1;
-        try { awardXp && awardXp(12, { type: 'compute', expression: expr }); } catch {}
-        notifyStatusKey('calculationComplete', '計算が完了しました。');
-      } catch (err) {
-        latestHistoryEntry = null;
-        const errorLabel = resultText('errorLabel', 'Error');
-        setResults(errorLabel, err.message || String(err));
-        notifyStatusKey('error', 'エラー: {message}', { message: err.message || err });
+        return weighted * h / 3;
+      }
+
+      // DLMF 10.2.2, 10.25.2, 10.8.1. Each series term follows from the previous
+      // one; fixed 64 terms are ample for the restricted argument range.
+      const u = x / 2;
+      const z = u * u;
+      let term = 1, hn = 0;
+      for (let j = 1; j <= n; j++) {
+        term *= u / j;
+        hn += 1 / j;
+      }
+      let sum = term, correction = 0;
+      let psiSum = term * (hn - 2 * 0.5772156649015329);
+      let hk = 0;
+      const factor = kind === 'i' ? z : -z;
+      for (let k = 1; k <= 64; k++) {
+        term *= factor / (k * (n + k));
+        const corrected = term - correction;
+        const next = sum + corrected;
+        correction = (next - sum) - corrected;
+        sum = next;
+        if (kind === 'y') {
+          hk += 1 / k;
+          hn += 1 / (n + k);
+          psiSum += term * (hk + hn - 2 * 0.5772156649015329);
+        }
+      }
+      if (kind !== 'y') return sum;
+      let singular = 0;
+      if (n > 0) {
+        let item = u ** (-n);
+        for (let j = 1; j < n; j++) item *= j;
+        singular += item;
+        for (let k = 1; k < n; k++) {
+          item *= z / (k * (n - k));
+          singular += item;
+        }
+      }
+      return (2 * Math.log(u) * sum - psiSum - singular) / Math.PI;
+    }
+
+    const precisionFunctions = new Set([
+      'abs', 'sqrt', 'cbrt', 'nthRoot', 'pow', 'log', 'ln', 'log2', 'log10', 'log1p',
+      'exp', 'expm1', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
+      'sec', 'csc', 'cot', 'asec', 'acsc', 'acot', 'sinh', 'cosh', 'tanh',
+      'asinh', 'acosh', 'atanh', 'sech', 'csch', 'coth', 'asech', 'acsch', 'acoth',
+      'floor', 'ceil', 'round', 'fix', 'sign', 'fraction', 'bignumber', 'number',
+      'complex', 're', 'im', 'conj', 'arg', 'unit', 'sum', 'prod', 'min', 'max', 'mean',
+      'det', 'trace', 'transpose', 'inv', 'dot', 'cross', 'norm', 'mod', 'gcd', 'lcm'
+    ]);
+    const replayableFunctions = new Set([...precisionFunctions,
+      'erf', 'erfc', 'logit', 'sigmoid', 'normalPdf', 'normalCdf', 'normalInv',
+      'poissonPmf', 'poissonCdf', 'binomialPmf', 'binomialCdf',
+      'gamma', 'beta', 'digamma', 'polygamma', 'harmonic', 'zeta', 'logGamma', 'lambertW',
+      'besselj', 'bessely', 'besseli', 'besselk', 'factorial', 'combinations', 'permutations',
+      'baseDecode', 'baseEncode', 'baseConvert', 'tetra', 'slog'
+    ]);
+
+    function isReplayable(node, permitted = replayableFunctions){
+      return !node.filter(part =>
+        part.isFunctionAssignmentNode || (part.isFunctionNode &&
+          (!part.fn?.isSymbolNode || !permitted.has(part.name) || Object.hasOwn(scope, part.name)))
+      ).length;
+    }
+
+    function isTypeMismatch(error){
+      return /Cannot implicitly convert|Unexpected type of argument|Dimension must be/.test(error?.message || '');
+    }
+
+    function parseWorksheet(expr){
+      try { return { node: math.parse(expr), engine: math }; }
+      catch (error) {
+        // The Fraction parser can reject syntactically valid numeric literals.
+        try { return { node: numericMath.parse(expr), engine: numericMath }; }
+        catch { throw error; }
       }
     }
 
-    function plotGraph(){
+    function evaluatedValue(result){
+      if (!mathRef.isResultSet(result)) return { hasValue: true, value: result };
+      return result.entries.length
+        ? { hasValue: true, value: result.entries.length === 1 ? result.entries[0] : result.entries }
+        : { hasValue: false, value: undefined };
+    }
+
+    function evaluateExpression(){
+      if (!active || destroyed) return;
       if (!math) {
         notifyStatusKey('engineWaiting', '数学エンジンの初期化を待っています…');
         return;
       }
-      const exprRaw = graphInput.value.trim();
-      const expr = convertPrettyToAscii(exprRaw);
-      if (!expr) {
-        notifyStatusKey('enterGraphExpression', 'グラフ式を入力してください。');
-        return;
-      }
-      let compiled;
+      const displayExpr = (expressionMode === 'pretty'
+        ? expressionInputPretty?.value : expressionInputClassic?.value) || '';
+      let expr;
+      let snapshot;
+      let output;
       try {
-        compiled = math.parse(expr);
-      } catch (err) {
-        graphMessage.textContent = graphText('parseFailed', '式の解析に失敗しました: {message}', { message: err.message || '' });
-        graphMessage.dataset.graphState = 'custom';
+        expr = convertPrettyToAscii(displayExpr).trim();
+        if (!expr) {
+          notifyStatusKey('enterExpression', '式を入力してください。');
+          return;
+        }
+        const checked = parseWorksheet(expr);
+        const { node } = checked;
+        if (node.isConstantNode && node.value === undefined) {
+          notifyStatusKey('enterExpression', '式を入力してください。');
+          return;
+        }
+        const replayable = isReplayable(node);
+        const hasAssignment = node.filter(part => part.isAssignmentNode || part.isFunctionAssignmentNode).length > 0;
+        snapshot = cloneScope(scope, true);
+        let result;
+        let engine = checked.engine;
+        if (engine === math) {
+          try {
+            result = node.compile().evaluate(scope);
+          } catch (error) {
+            if (!replayable || !isTypeMismatch(error)) throw error;
+            restoreScope(cloneScope(snapshot, true));
+            engine = numericMath;
+          }
+        }
+        if (engine === numericMath) {
+          const localScope = buildNumericScope(snapshot);
+          result = numericMath.parse(expr).compile().evaluate(localScope);
+          if (hasAssignment) {
+            // Do not replace pre-existing Fractions/Units when only another binding changed.
+            for (const assignment of node.filter(part => part.isAssignmentNode)) {
+              let rootNode = assignment.object;
+              while (rootNode?.isAccessorNode) rootNode = rootNode.object;
+              const name = rootNode?.name;
+              if (localScope.has(name)) scope[name] = localScope.get(name);
+            }
+          }
+        }
+        const { hasValue, value } = evaluatedValue(result);
+        if (hasValue) {
+          let approx = value;
+          if (engine === math && !hasAssignment && isReplayable(node, precisionFunctions) &&
+              (typeof value === 'number' || mathRef.isUnit(value)) &&
+              !node.filter(part => part.isConditionalNode || part.isRelationalNode || part.isSymbolNode && Object.hasOwn(snapshot, part.name)).length) {
+            try {
+              const candidate = evaluatedValue(numericMath.parse(expr).compile().evaluate(buildNumericScope(snapshot)));
+              if (candidate.hasValue && (numericMath.isBigNumber(candidate.value) || mathRef.isUnit(candidate.value))) {
+                approx = candidate.value;
+              }
+            } catch (error) {
+              if (!isTypeMismatch(error)) throw error;
+            }
+          }
+          const symbolic = formatValue(value);
+          const display = setResults(symbolic, approx);
+          scope.ans = value;
+          output = { expr: displayExpr.trim(), symbolic, approx: display };
+        } else {
+          // Semicolon-suppressed statements have run, but do not replace ans with undefined.
+          setResults(null, null);
+        }
+      } catch (error) {
+        if (snapshot) restoreScope(snapshot);
+        setResults(resultText('errorLabel', 'Error'), error.message || String(error));
+        notifyStatusKey('error', 'エラー: {message}', { message: error.message || error });
         return;
       }
-      const xmin = Number(graphXMin.value);
-      const xmax = Number(graphXMax.value);
-      if (!Number.isFinite(xmin) || !Number.isFinite(xmax) || xmin >= xmax) {
-        graphMessage.textContent = graphText('invalidRange', '範囲は有限で xmin < xmax となるように設定してください。');
-        graphMessage.dataset.graphState = 'custom';
+      if (output) addHistory(output);
+      updateVariables();
+      totalComputations += 1;
+      try { awardXp && awardXp(12, { type: 'compute', expression: expr }); } catch {}
+      notifyStatusKey('calculationComplete', '計算が完了しました。');
+    }
+
+    function canPlotWithNumber(node, xmin, xmax){
+      // Canvas only uses doubles. Fast path for simple, bounded radian curves;
+      // ambiguous syntax, units, custom bindings and domains use the full worksheet engine.
+      if (!radianMode || xmax - xmin < 1e-2 || Math.max(Math.abs(xmin), Math.abs(xmax)) > 1024) return false;
+      const isX = arg => arg?.isSymbolNode && arg.name === 'x';
+      const isSmallConstant = arg => {
+        if (!arg?.isConstantNode || !numericMath.isBigNumber(arg.value)) return false;
+        const n = arg.value.abs();
+        return n.isZero() || (n.gte('1e-6') && n.lte(1024) && n.precision() <= 14);
+      };
+      function simple(part, depth = 0){
+        if (depth > 10 || !part) return false;
+        if (isX(part) || isSmallConstant(part)) return true;
+        if (part.isParenthesisNode) return simple(part.content, depth + 1);
+        if (part.isFunctionNode) {
+          if (!part.fn?.isSymbolNode || !['sin', 'cos'].includes(part.name) ||
+              Object.hasOwn(scope, part.name) || part.args.length !== 1) return false;
+          const [arg] = part.args;
+          if (isX(arg) || isSmallConstant(arg)) return true;
+          return arg.isOperatorNode && arg.op === '*' &&
+            ((isX(arg.args[0]) && isSmallConstant(arg.args[1])) ||
+            (isSmallConstant(arg.args[0]) && isX(arg.args[1])));
+        }
+        if (!part.isOperatorNode) return false;
+        // Only x is supported as denominator: exact zero becomes an ordinary gap.
+        if (part.op === '/') return isX(part.args[1]) && simple(part.args[0], depth + 1);
+        return ['+', '-', '*'].includes(part.op) && part.args.every(arg => simple(arg, depth + 1));
+      }
+      return simple(node);
+    }
+
+    function plotGraph(){
+      if (!active || destroyed) return;
+      if (!math) {
+        notifyStatusKey('engineWaiting', '数学エンジンの初期化を待っています…');
         return;
       }
-      const baseScope = cloneScope(scope);
+      function reject(message){
+        clearGraph();
+        graphMessage.textContent = message;
+        graphMessage.dataset.graphState = 'custom';
+      }
+      const total = 320;
+      const left = graphXMin.value.trim();
+      const right = graphXMax.value.trim();
+      const xmin = Number(left);
+      const xmax = Number(right);
+      const span = xmax - xmin;
+      if (!left || !right || !Number.isFinite(xmin) || !Number.isFinite(xmax) || !(span > 0)) {
+        reject(graphText('invalidRange', '範囲は有限で xmin < xmax となるように設定してください。'));
+        return;
+      }
+      const xs = Array.from({ length: total + 1 }, (_, i) => i === total ? xmax : xmin + span * (i / total));
+      if (!Number.isFinite(span) || xs.some((x,i) => !Number.isFinite(x) || (i > 0 && x <= xs[i-1]))) {
+        reject(graphText('unrepresentableRange', 'グラフの範囲を十分な精度で分割できません。'));
+        return;
+      }
+
+      let compiled;
+      let snapshot;
+      let usesWorksheetFunction;
+      let usesNumber;
+      try {
+        const expr = convertPrettyToAscii(graphInput.value).trim();
+        if (!expr) {
+          reject(graphText('emptyExpression', 'グラフ式を入力してください。'));
+          return;
+        }
+        const node = numericMath.parse(expr);
+        if (node.filter(part => part.isAssignmentNode || part.isFunctionAssignmentNode).length) {
+          reject(graphText('mutationUnsupported', 'グラフでは代入・関数定義はできません。'));
+          return;
+        }
+        usesWorksheetFunction = node.filter(part => (part.isFunctionNode && !part.fn?.isSymbolNode) ||
+          (part.isSymbolNode && typeof scope[part.name] === 'function')).length > 0;
+        usesNumber = !usesWorksheetFunction && canPlotWithNumber(node, xmin, xmax);
+        compiled = (usesWorksheetFunction ? math.parse(expr) : usesNumber ? mathRef.parse(expr) : node).compile();
+        if (!usesNumber) snapshot = cloneScope(scope, true);
+      } catch (error) {
+        reject(graphText('parseFailed', () => '式の解析に失敗しました: ' + error.message, { message: error.message }));
+        return;
+      }
+
       const points = [];
       let validPoints = 0;
-      const total = 320;
       let ymin = Infinity;
       let ymax = -Infinity;
-      let rejectedUnits = 0;
-      let rejectedComposite = 0;
-      let rejectedComplex = 0;
-      for (let i = 0; i <= total; i++) {
-        const x = xmin + (xmax - xmin) * (i / total);
-        const localScope = cloneScope(baseScope);
-        localScope.x = x;
+      // Every input sample has its own binding for x, and a gap is not confused with the next valid point.
+      const gaps = { units: 0, composite: 0, complex: 0, nonNumeric: 0, nonFinite: 0, evaluation: 0 };
+      let firstError = null;
+      for (const x of xs) {
+        let sample;
         try {
-          const yVal = compiled.evaluate(localScope);
-          const y = toNumber(yVal);
-          if (!Number.isFinite(y)) {
-            points.push(null);
-            continue;
+          if (usesNumber) {
+            sample = graphSample(compiled.evaluate({ x }));
+          } else if (usesWorksheetFunction) {
+            // User-defined functions close over the stable worksheet scope. Give them the
+            // point's x and restore all bindings after evaluating this point.
+            restoreScope(cloneScope(snapshot, true));
+            scope.x = math.fraction(numericMath.bignumber(String(x)).toFixed());
+            sample = graphSample(compiled.evaluate(scope));
+          } else {
+            const localScope = buildNumericScope(snapshot);
+            localScope.set('x', numericMath.bignumber(String(x)));
+            sample = graphSample(compiled.evaluate(localScope));
           }
+        } catch (error) {
+          sample = 'evaluation';
+          firstError ??= error.message;
+        } finally {
+          if (usesWorksheetFunction) restoreScope(snapshot);
+        }
+        if (typeof sample === 'number') {
           validPoints++;
-          if (y < ymin) ymin = y;
-          if (y > ymax) ymax = y;
-          points.push({ x, y });
-        } catch (err) {
-          if (err && err.code === 'UNIT') rejectedUnits += 1;
-          else if (err && (err.code === 'MATRIX' || err.code === 'ARRAY')) rejectedComposite += 1;
-          else if (err && err.code === 'COMPLEX') rejectedComplex += 1;
+          ymin = Math.min(ymin, sample);
+          ymax = Math.max(ymax, sample);
+          points.push({ x, y: sample });
+        } else {
+          gaps[sample]++;
           points.push(null);
         }
       }
+
+      const reasons = Object.entries({
+        units:'単位付き', composite:'ベクトル/行列', complex:'複素数',
+        nonNumeric:'数値以外', nonFinite:'非有限', evaluation:'評価エラー'
+      }).filter(([key]) => gaps[key]).map(([key, label]) =>
+        graphText('reasons.' + key, () => label + ': ' + gaps[key], { count: gaps[key] })
+      ).join(', ');
+      const extra = reasons
+        ? graphText('summaryExtra', () => ' / 除外 ' + reasons, { items: reasons })
+        : '';
+      const detail = firstError
+        ? '\n' + graphText('evaluationDetail', () => '最初の評価エラー: ' + firstError, { message: firstError })
+        : '';
       if (!validPoints) {
-        const reasons = [];
-        if (rejectedUnits) reasons.push(graphText('reasons.units', '単位付き: {count}', { count: rejectedUnits }));
-        if (rejectedComposite) reasons.push(graphText('reasons.composite', 'ベクトル/行列: {count}', { count: rejectedComposite }));
-        if (rejectedComplex) reasons.push(graphText('reasons.complex', '複素数: {count}', { count: rejectedComplex }));
-        const detail = reasons.length
-          ? graphText('noPointsDetail', ' (除外: {reasons})', { reasons: reasons.join(', ') })
-          : '';
-        graphMessage.textContent = graphText('noPoints', '描画できる点がありません{detail}。', { detail });
-        graphMessage.dataset.graphState = 'custom';
+        reject(graphText('noPoints', '描画できる点がありません。', { detail: '' }) + extra + detail);
         return;
       }
-      if (ymax === ymin) {
-        ymax += 1;
-        ymin -= 1;
-      }
       drawGraph(points, [xmin, xmax], [ymin, ymax]);
-      graphMessage.textContent = graphText('summary', '描画ポイント: {count} / {total}', { count: validPoints, total: total + 1 });
+      graphMessage.textContent = graphText('summary', () => '描画ポイント: ' + validPoints + ' / ' + xs.length, { count: validPoints, total: xs.length }) + extra + detail;
       graphMessage.dataset.graphState = 'custom';
-      const extras = [];
-      if (rejectedUnits) extras.push(graphText('reasons.units', '単位付き: {count}', { count: rejectedUnits }));
-      if (rejectedComposite) extras.push(graphText('reasons.composite', 'ベクトル/行列: {count}', { count: rejectedComposite }));
-      if (rejectedComplex) extras.push(graphText('reasons.complex', '複素数: {count}', { count: rejectedComplex }));
-      if (extras.length) {
-        graphMessage.textContent += graphText('summaryExtra', ' / 除外 {items}', { items: extras.join(', ') });
-      }
       totalGraphs += 1;
-      try { awardXp && awardXp(8, { type: 'graph', expression: expr }); } catch {}
+      try { awardXp && awardXp(8, { type: 'graph', expression: graphInput.value }); } catch {}
     }
 
     function refreshShortcutState(){
@@ -4324,10 +4273,26 @@
       }
     }
 
+    let focusBeforeLoad = null;
+    function focusWorksheet(){
+      if (!expressionInput) return;
+      expressionInput.focus({ preventScroll: true });
+      const rect = expressionInput.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const footer = document.querySelector('#player-summary:not(.collapsed) .player-status-card');
+      const footerRect = footer?.getBoundingClientRect();
+      const bottom = footerRect?.height ? Math.min(window.innerHeight, footerRect.top) : window.innerHeight;
+      const targetTop = Math.max(8, (bottom - rect.height) / 2);
+      if (rect.top < 8 || rect.bottom > bottom - 8) {
+        window.scrollBy({ top: rect.top - targetTop, behavior: 'instant' });
+      }
+    }
+
     function start(){
       if (active) return;
       active = true;
-      expressionInput?.focus();
+      if (math) focusWorksheet();
+      else focusBeforeLoad = document.activeElement;
       notifyStatusKey('ready', '数学ラボの準備が整いました。');
       refreshShortcutState();
     }
@@ -4384,6 +4349,9 @@
         if (destroyed) return;
         bindMath(mathjs);
         loadingOverlay.remove();
+        if (active && (document.activeElement === focusBeforeLoad || document.activeElement === document.body ||
+          workspace.contains(document.activeElement))) focusWorksheet();
+        focusBeforeLoad = null;
         notifyStatusKey('engineInitialized', '数学エンジンを初期化しました。');
       })
       .catch(err => {
@@ -4400,7 +4368,7 @@
           margin: '0 auto'
         });
         const errorMessage = err?.message || String(err || '');
-        const failureText = statusText('loadFailed', '数学エンジンの読み込みに失敗しました。インターネット接続を確認してください。');
+        const failureText = statusText('loadFailed', '数学エンジンの読み込みに失敗しました。ページを再読み込みしてください。');
         failureMessage.textContent = errorMessage ? `${failureText}\n${errorMessage}` : failureText;
         loadingOverlay.appendChild(failureMessage);
       });

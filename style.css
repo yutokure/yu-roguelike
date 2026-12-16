@@ -1094,6 +1094,38 @@ body.in-game #game-container {
 /* 固定座標の盤面は縮尺を変えず、ゲーム部分だけを横スクロール可能にする。 */
 .miniexp-stage { overflow-x: auto; }
 .miniexp-container { position: relative; min-width: min-content; min-height: 360px; background: #0f172a0d; border: 1px dashed rgba(102,126,234,0.35); border-radius: 8px; }
+/* Math Lab is a reflowing worksheet, not a fixed-size game board. */
+.selection-card:has(#miniexp-container > .math-lab-root) { width: min(1400px, 100%); }
+.math-lab-root { container-type: inline-size; }
+.math-lab-root * { box-sizing: border-box; min-width: 0; }
+.math-lab-panel { width: min(960px, 100%); padding: clamp(6px, 2cqi, 18px); }
+.math-lab-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
+}
+.math-lab-toolbar, .math-lab-actions { flex-wrap: wrap; gap: 8px; }
+.math-lab-worksheet-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.math-lab-worksheet-heading a { color: #bfdbfe; font-size: 13px; }
+.math-lab-worksheet textarea, .math-lab-graph input, .math-lab-keypad select { width: 100%; }
+.math-lab-mid { grid-template-columns: minmax(0, 1fr); }
+.math-lab-history { max-height: 360px; }
+.math-lab-history > div, .math-lab-formula { overflow-wrap: anywhere; overflow-x: auto; }
+.math-lab-graph-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.math-lab-graph-controls button { grid-column: 1 / -1; }
+.math-lab-root :focus-visible { outline: 2px solid #bae6fd; outline-offset: -2px; }
+@container (min-width: 740px) {
+    .math-lab-workspace { grid-template-columns: 260px minmax(0, 1fr); grid-template-rows: auto auto auto 1fr; }
+    .math-lab-keypad { grid-column: 1; grid-row: 1 / 5; }
+    .math-lab-workspace > :not(.math-lab-keypad) { grid-column: 2; }
+    .math-lab-toolbar { grid-row: 1; }
+    .math-lab-worksheet { grid-row: 2; }
+    .math-lab-mid { grid-row: 3; grid-template-columns: minmax(0, 1fr) minmax(0, 240px); }
+    .math-lab-graph { grid-row: 4; }
+    .math-lab-graph-controls { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .math-lab-graph-controls button { grid-column: auto; }
+}
 .miniexp-hud { position: absolute; right: 8px; bottom: 8px; display: flex; flex-direction: column; gap: 4px; pointer-events: none; }
 .exp-badge { background: rgba(34,197,94,0.95); color: #fff; padding: 4px 8px; border-radius: 999px; box-shadow: 0 4px 12px rgba(0,0,0,0.2); animation: fadeUp 1.2s ease forwards; font-weight: 700; font-size: 12px; }
 /* Combo-styled badges (for chain popups) */

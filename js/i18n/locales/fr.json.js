@@ -942,8 +942,73 @@
     if (!locale.miniPaint && enLocale.miniPaint) {
       locale.miniPaint = clone(enLocale.miniPaint);
     }
-    if (!locale.mathLab && enLocale.mathLab) {
-      locale.mathLab = clone(enLocale.mathLab);
-    }
+    const mathLab = {
+      name: 'Atelier de maths',
+      description: 'Calculez des fractions, convertissez des unités et tracez des fonctions.',
+      keypad: { groups: {
+        standard: 'Fonctions usuelles', trigonometry: 'Trigonométrie et fonctions hyperboliques',
+        complex: 'Nombres complexes et matrices', analysis: 'Analyse et fonctions spéciales',
+        statistics: 'Probabilités et statistiques', numerical: 'Méthodes numériques',
+        programmer: 'Bases et informatique', constants: 'Constantes et unités'
+      }},
+      units: { templates: {
+        length: 'Longueur : 5 cm → in', mass: 'Masse : 70 kg → lb',
+        energy: 'Énergie : 1 kWh → J', temperature: 'Température : 25 °C → °F',
+        speed: 'Vitesse : 100 km/h → m/s'
+      }},
+      ui: {
+        unitTemplates: { title: 'Exemples de conversion', insert: 'Insérer' },
+        worksheet: { title: 'Feuille de calcul', expression: 'Expression', help: 'Aide' },
+        fields: {
+          graphExpression: 'Expression f(x) à tracer', graphMin: 'Borne inférieure de x',
+          graphMax: 'Borne supérieure de x', graphCanvas: 'Courbe de f(x)'
+        },
+        inputMode: { classic: 'Notation fonctionnelle', pretty: 'Symboles mathématiques' },
+        preview: { title: 'Aperçu de la formule' },
+        actions: { evaluate: 'Calculer (Maj+Entrée)', clear: 'Réinitialiser', copyResult: 'Copier le résultat' },
+        history: { title: 'Historique des calculs', empty: 'Vos calculs apparaissent ici.' },
+        variables: { title: 'Variables', reset: 'Effacer les variables', empty: '(Aucune variable définie)' },
+        angle: { label: 'Unité d’angle', radians: 'Radians', degrees: 'Degrés' }
+      },
+      placeholders: {
+        worksheet: { classic: 'Exemple : 1/3 + 1/6 ou sqrt(9)', pretty: 'Exemple : √(9) + 1/3 ou 2π' },
+        preview: { expression: 'La formule saisie apparaît ici.' },
+        graph: { expression: 'Saisissez f(x), par exemple sin(x) / x' }
+      },
+      status: {
+        initializing: 'Préparation…', loading: 'Chargement du moteur de calcul…',
+        copySuccess: 'Résultat copié.', copyFailure: 'Impossible de copier le résultat.',
+        scopeReset: 'Variables effacées.', inputModeClassic: 'Saisie : notation fonctionnelle.',
+        inputModePretty: 'Saisie : symboles mathématiques.', resultModeSymbolic: 'Affichage : fraction ou symbole.',
+        resultModeNumeric: 'Affichage : décimal.', angleRadians: 'Unité d’angle : radians.',
+        angleDegrees: 'Unité d’angle : degrés.', worksheetCleared: 'Feuille de calcul réinitialisée.',
+        engineWaiting: 'Le moteur de calcul se prépare…', enterExpression: 'Saisissez une expression.',
+        calculationComplete: 'Calcul terminé.', error: 'Erreur : {message}',
+        enterGraphExpression: 'Saisissez une expression à tracer.', ready: 'Atelier de maths prêt.',
+        engineInitialized: 'Moteur de calcul prêt.',
+        loadFailed: 'Impossible de charger le moteur de calcul. Rechargez la page pour réessayer.'
+      },
+      results: {
+        title: 'Résultat', symbolicToggle: 'Fraction / symbole', numericToggle: 'Décimal',
+        symbolicLabel: 'Valeur exacte / symbolique', numericLabel: 'Valeur décimale approchée',
+        moreDigits: 'Plus de décimales', moreDigitsHint: 'Afficher jusqu’à cinq décimales supplémentaires',
+        errorLabel: 'Erreur'
+      },
+      graph: {
+        title: 'Graphique', plot: 'Tracer', range: 'Intervalle (x min, x max)',
+        info: 'Choisissez l’intervalle des x. L’échelle verticale est automatique.',
+        emptyExpression: 'Saisissez une expression à tracer.',
+        mutationUnsupported: 'Une expression à tracer ne peut ni affecter une variable ni définir une fonction.',
+        evaluationDetail: 'Première erreur de calcul : {message}',
+        unrepresentableRange: 'L’intervalle est trop large ou trop étroit pour un échantillonnage fiable.',
+        parseFailed: 'Expression invalide : {message}', invalidRange: 'Indiquez deux bornes finies avec x min < x max.',
+        noPoints: 'Aucun point à tracer{detail}.', noPointsDetail: ' (exclusions : {reasons})',
+        summary: 'Points tracés : {count} / {total}', summaryExtra: ' / Exclus : {items}',
+        reasons: { units: '{count} avec unité', composite: '{count} vecteurs ou matrices', complex: '{count} complexes',
+          nonNumeric: '{count} non numériques', nonFinite: '{count} non finis', evaluation: '{count} erreurs de calcul' }
+      }
+    };
+    locale.mathLab = mathLab;
+    if (locale.selection?.miniexp?.games) locale.selection.miniexp.games.math_lab = mathLab;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : typeof self !== 'undefined' ? self : this);

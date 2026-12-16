@@ -988,10 +988,11 @@
             },
             "ui": {
               "unitTemplates": {
-                "title": "ユニット変換テンプレ",
+                "title": "単位変換テンプレート",
                 "insert": "挿入"
               },
-              "worksheet": { "title": "ワークシート" },
+              "worksheet": { "title": "ワークシート", "expression": "計算式", "help": "使い方" },
+              "fields": { "graphExpression": "グラフの式 f(x)", "graphMin": "グラフの最小 x", "graphMax": "グラフの最大 x", "graphCanvas": "関数 f(x) のグラフ" },
               "inputMode": {
                 "classic": "関数表記",
                 "pretty": "数学記号"
@@ -1012,14 +1013,15 @@
                 "empty": "（変数は未定義）"
               },
               "angle": {
+                "label": "角度の単位",
                 "radians": "ラジアン",
                 "degrees": "度"
               }
             },
             "placeholders": {
               "worksheet": {
-                "classic": "式やコマンドを入力 (例: integrate(sin(x), x), solveEq(sin(x)=0.5, x, 1), solveSystem([\"x+y=3\",\"x-y=1\"],[\"x\",\"y\"]))",
-                "pretty": "例: √(2) + 1/3, 2π, (x+1)/(x−1) など数学記号で入力"
+                "classic": "例: 1/3 + 1/6 または sqrt(9)",
+                "pretty": "例: √(9) + 1/3 または 2π"
               },
               "preview": {
                 "expression": "（入力中の式がここに可視化されます）"
@@ -1048,7 +1050,7 @@
               "enterGraphExpression": "グラフ式を入力してください。",
               "ready": "数学ラボの準備が整いました。",
               "engineInitialized": "数学エンジンを初期化しました。",
-              "loadFailed": "数学エンジンの読み込みに失敗しました。インターネット接続を確認してください。"
+              "loadFailed": "数学エンジンの読み込みに失敗しました。ページを再読み込みしてください。"
             },
             "results": {
               "title": "結果",
@@ -1065,6 +1067,10 @@
               "plot": "グラフ描画",
               "range": "範囲 (xmin, xmax)",
               "info": "x軸・y軸は自動スケール。単位付き値・ベクトル・複素数の虚部は除外されます。",
+              "emptyExpression": "グラフ式を入力してください。",
+              "mutationUnsupported": "グラフでは代入・関数定義はできません。",
+              "evaluationDetail": "最初の評価エラー: {message}",
+              "unrepresentableRange": "グラフの範囲を十分な精度で分割できません。",
               "parseFailed": "式の解析に失敗しました: {message}",
               "invalidRange": "範囲は有限で xmin < xmax となるように設定してください。",
               "noPoints": "描画できる点がありません{detail}。",
@@ -1072,12 +1078,25 @@
               "summary": "描画ポイント: {count} / {total}",
               "summaryExtra": " / 除外 {items}",
               "reasons": {
+                "nonNumeric": "数値以外: {count}",
+                "nonFinite": "非有限: {count}",
+                "evaluation": "評価エラー: {count}",
                 "units": "単位付き: {count}",
                 "composite": "ベクトル/行列: {count}",
                 "complex": "複素数: {count}"
               }
             },
             "errors": {
+              "radixPrecision": "小数部の桁数は 0 以上 24 以下の整数で指定してください。",
+              "exactLimit": "計算の上限（12,000 桁または 10,000 回の乗算）を超えています。",
+              "angleInput": "三角関数に渡せる単位付きの値は、明示的な角度だけです。",
+              "tetraDomain": "tetra の底は 0 以上の有限実数、高さは有限実数を指定してください。",
+              "tetraReciprocal": "底が 0 の負の高さで逆数が定義できません。",
+              "tetraZeroHeight": "底が 0 のとき高さは整数を指定してください。",
+              "tetraNumericalLimit": "この非整数テトレーションは数値近似の範囲外です。",
+              "slogDomain": "slog の底と値は正の有限実数を指定してください。",
+              "slogBaseLimit": "この slog は底が e^(1/e) より大きい範囲に対応しています。",
+              "slogConvergence": "slog の高さを計算の上限内で特定できません。",
               "radixRange": "基数は 2 以上 30 以下の整数で指定してください。",
               "radixInvalidCharacter": "指定した基数に対応しない文字が含まれています。",
               "expressionParse": "式を解釈できませんでした。文字列または math.js のノードを渡してください。",

@@ -695,7 +695,7 @@ window.MINIEXP_MANIFEST = [
     name: 'ToDoリスト',
     nameKey: 'selection.miniexp.games.todo_list.name',
     entry: 'games/todo_list.js',
-    version: '0.1.0',
+    version: '0.4.0',
     author: 'mod',
     description: 'タスク完了で設定EXP / 失敗は獲得なし',
     descriptionKey: 'selection.miniexp.games.todo_list.description',

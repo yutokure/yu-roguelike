@@ -19270,17 +19270,18 @@
         "header": {
           "title": "To-Do List",
           "today": "Today · {date}",
-          "stats": "Pending: {pending} / Completed: {completed} / Achievements: {achievements}"
+          "stats": "Pending: {pending} / Closed: {completed} / Achievements: {achievements}"
         },
         "form": {
           "titleCreate": "Add New To-Do",
           "titleEdit": "Edit To-Do",
-          "name": "Name",
+          "name": "Name (required)",
           "namePlaceholder": "e.g., Send daily report",
           "type": "Type",
           "typeSingle": "Single",
-        "typeRepeatable": "Repeatable",
-          "xp": "EXP Change (use minus to revoke)",
+          "typeRepeatable": "Repeatable",
+          "typeHint": "Repeatable: Achieve records progress and keeps the task open. Complete or Fail closes it.",
+          "xp": "EXP change on Achieve or Complete (no change on Fail)",
           "randomRange": {
             "toggle": "Use Random Range",
             "min": "Min",
@@ -19334,9 +19335,9 @@
         },
         "sections": {
           "pending": "Pending Tasks",
-          "completed": "Completed Tasks",
+          "completed": "Closed Tasks",
           "emptyPending": "No pending to-dos.",
-          "emptyCompleted": "No completed to-dos yet."
+          "emptyCompleted": "No closed tasks yet."
         },
         "task": {
           "xpChip": "{xp} EXP",
@@ -19348,7 +19349,7 @@
           },
           "memoEmpty": "No notes",
           "createdAt": "Created: {date}",
-          "completedAt": "Completed: {date}",
+          "completedAt": "Closed: {date}",
           "repeatableCount": "Achieved: {count} times",
           "statusCompleted": "Success",
           "statusFailed": "Failed",
@@ -19359,6 +19360,27 @@
             "edit": "Edit",
             "delete": "Delete"
           }
+        },
+        "result": {
+          "title": "{name}: {action}",
+          "xp": "EXP change {amount}",
+          "levelChange": "Level {before} → {after} ({delta})",
+          "levelStatic": "Level {level}",
+          "sp": "SP: {amount}",
+          "items": "Items gained: {list}",
+          "itemsRemoved": "Items removed: {list}",
+          "passiveOrbs": "Passive orbs gained: {list}",
+          "passiveOrbsRemoved": "Passive orbs removed: {list}",
+          "lootSuccess": "Loot: {item} ×{amount} ({chance}% chance)",
+          "lootFailure": "No loot ({chance}% chance)",
+          "rewardsHeader": "Additional reward changes",
+          "unapplied": "Some or all configured rewards or deductions could not be applied."
+        },
+        "log": {
+          "title": "Achievement and completion log",
+          "empty": "No activity yet.",
+          "actionAchieved": "Achieved",
+          "actionCompleted": "Completed"
         },
         "dialogs": {
           "confirmDelete": "Delete this to-do?",

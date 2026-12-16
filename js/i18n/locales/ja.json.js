@@ -18367,17 +18367,18 @@
         "header": {
           "title": "ToDoリスト",
           "today": "{date}",
-          "stats": "未完了: {pending}件 / 完了: {completed}件 / 達成: {achievements}回"
+          "stats": "未完了: {pending}件 / 終了: {completed}件 / 達成: {achievements}回"
         },
         "form": {
           "titleCreate": "新規ToDoを登録",
           "titleEdit": "ToDoを編集",
-          "name": "名前",
+          "name": "名前（必須）",
           "namePlaceholder": "例: 日次レポートを送信",
         "type": "タイプ",
         "typeSingle": "単発",
         "typeRepeatable": "繰り返し",
-        "xp": "EXP変化量（マイナスで没収）",
+          "typeHint": "繰り返し：達成は記録して継続。完了・失敗はタスクを終了。",
+        "xp": "達成・完了時のEXP増減（失敗時は変化なし）",
         "randomRange": {
           "toggle": "ランダム範囲を使用",
           "min": "最小値",
@@ -18431,9 +18432,9 @@
         },
         "sections": {
           "pending": "未完了タスク",
-          "completed": "完了済みタスク",
+          "completed": "終了済みタスク",
           "emptyPending": "未完了のToDoはありません。",
-          "emptyCompleted": "完了したToDoはまだありません。"
+          "emptyCompleted": "終了したToDoはまだありません。"
         },
         "task": {
           "xpChip": "{xp} EXP",
@@ -18445,7 +18446,7 @@
           },
           "memoEmpty": "メモなし",
           "createdAt": "登録: {date}",
-          "completedAt": "完了: {date}",
+          "completedAt": "終了: {date}",
           "repeatableCount": "達成回数: {count}回",
           "statusCompleted": "成功",
           "statusFailed": "失敗",
@@ -18459,7 +18460,7 @@
         },
         "result": {
           "title": "{name}{action}！",
-          "xp": "獲得経験値 {amount}",
+          "xp": "経験値の変化 {amount}",
           "levelChange": "レベル{before}→{after}({delta})",
           "levelStatic": "レベル{level}",
           "sp": "SP：{amount}",
@@ -18469,7 +18470,8 @@
           "passiveOrbsRemoved": "没収オーブ：{list}",
           "lootSuccess": "抽選成功：{item} ×{amount} (確率 {chance}%)",
           "lootFailure": "抽選失敗（確率 {chance}%）",
-          "rewardsHeader": "獲得"
+          "rewardsHeader": "追加報酬・没収の結果",
+          "unapplied": "設定した報酬・没収の一部または全部は反映されませんでした。"
         },
         "dialogs": {
           "confirmDelete": "このToDoを削除しますか？",

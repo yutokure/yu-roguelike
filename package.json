@@ -6,7 +6,7 @@
   "scripts": {
     "test:browser": "node tests/core-browser-smoke.test.js",
     "test": "node tests/bowling-localization.test.js && node tests/tosochu-localization.test.js && node tests/minigame-metadata-localization.test.js && node tests/exothello-localization.test.js && node tests/exothello-status-fallback.test.js && node tests/todo-list-rewards.test.js && node tests/math-lab-evaluations.test.js && node tests/minigame-lifecycle-regressions.test.js && node tests/save-integrity.test.js && node tests/run-lifecycle.test.js && node tests/dungeon-generation.test.js && node tests/game-combat.test.js && node tests/game-performance.test.js && node --test tests/minifix-1.test.js tests/minifix-2.test.js tests/minifix-5.test.js tests/minifix-6-circuit.test.js",
-    "test:miniexp:browser": "node tests/miniexp-host-and-tools.browser.js && node tests/minifix-3-browser.js && node tests/minifix-4-browser.test.js && node tests/minifix-5-browser.js && node tests/minifix-6-browser.test.js"
+    "test:miniexp:browser": "node tests/miniexp-host-and-tools.browser.js && node tests/minifix-3-browser.js && node tests/minifix-4-browser.test.js && node tests/minifix-5-browser.js && node tests/minifix-6-browser.test.js && node tests/todo-list.browser.js"
   },
   "keywords": [],
   "author": "",

@@ -64,18 +64,33 @@ function setupEnvironment(){
     awardPassiveOrb: []
   };
 
+  const inventory = { item_b: 1, passiveOrbs: { orb_a: 1 } };
   const playerApi = {
+    getState(){ return { inventory }; },
     adjustSp(amount, meta){
       playerCalls.adjustSp.push({ amount, meta });
+      return Math.min(4, Math.max(0, amount)); // Only 4 SP fits before reaching the cap.
     },
     awardItems(items, opts){
       playerCalls.awardItems.push({ items: { ...items }, opts: { ...opts } });
+      return { ...items };
     },
     adjustItems(items, opts){
       playerCalls.adjustItems.push({ items: { ...items }, opts: { ...opts } });
+      const applied = {};
+      for (const [key, amount] of Object.entries(items)){
+        const count = inventory[key] || 0;
+        const next = opts.allowNegative ? count + amount : Math.max(0, count + amount);
+        if (next !== count) applied[key] = next - count;
+        inventory[key] = next;
+      }
+      return applied;
     },
     awardPassiveOrb(orbId, amount, meta){
       playerCalls.awardPassiveOrb.push({ orbId, amount, meta });
+      const count = Math.max(0, (inventory.passiveOrbs[orbId] || 0) + amount);
+      inventory.passiveOrbs[orbId] = count;
+      return { orbId, count, delta: amount };
     }
   };
 
@@ -167,7 +182,8 @@ function withRandomSequence(sequence, fn){
 
     assert.equal(playerCalls.adjustSp.length, 1, 'adjustSp should be invoked for SP rewards');
     assert.equal(playerCalls.adjustSp[0].amount, 9, 'SP reward should resolve to random value inside range');
-    assert.equal(result.sp, 9, 'Result should include resolved SP amount');
+    assert.equal(result.sp, 4, 'Result must reflect applied SP after the cap');
+    assert.equal(result.unapplied, true);
 
     assert.equal(playerCalls.awardItems.length, 1, 'awardItems should be called for positive item rewards');
     assert.deepEqual(playerCalls.awardItems[0].items, { item_a: 4, loot_high: 3 });
@@ -175,7 +191,7 @@ function withRandomSequence(sequence, fn){
 
     assert.equal(playerCalls.adjustItems.length, 1, 'adjustItems should be used for negative item adjustments');
     assert.deepEqual(playerCalls.adjustItems[0].items, { item_b: -2 });
-    assert.equal(playerCalls.adjustItems[0].opts.allowNegative, true);
+    assert.equal(playerCalls.adjustItems[0].opts.allowNegative, false, 'Confiscation must not create debt');
 
     assert.equal(playerCalls.awardPassiveOrb.length, 1, 'Passive orb rewards should be processed');
     assert.deepEqual(playerCalls.awardPassiveOrb[0], {
@@ -189,10 +205,10 @@ function withRandomSequence(sequence, fn){
       { key: 'loot_high', amount: 3 }
     ]);
     assert.deepEqual(result.items.removed, [
-      { key: 'item_b', amount: 2 }
+      { key: 'item_b', amount: 1 }
     ]);
     assert.deepEqual(result.passiveOrbs.removed, [
-      { orbId: 'orb_a', amount: 2 }
+      { orbId: 'orb_a', amount: 1 }
     ]);
 
     assert.equal(result.loot.enabled, true, 'Loot table should be marked enabled');
@@ -200,6 +216,25 @@ function withRandomSequence(sequence, fn){
     assert.equal(result.loot.dropped, true, 'Loot table should mark successful drop');
     assert.deepEqual(result.loot.entry, { key: 'loot_high', amount: 3 });
     assert.equal(result.loot.dropChance, 40);
+  } finally {
+    cleanup();
+  }
+})();
+
+// Empty stock cannot be confiscated, and the result must not claim that it was.
+(() => {
+  const { runtime, cleanup } = setupEnvironment();
+  try {
+    const task = { xp: 0, rewards: {
+      items: { enabled: true, entries: [{ key: 'missing', amount: -5 }] },
+      passiveOrbs: { enabled: true, entries: [{ orbId: 'orb_a', amount: -2 }, { orbId: 'orb_a', amount: -7 }] },
+      sp: { enabled: true, amount: -3 }
+    } };
+    const result = runtime.__test.applyTaskRewards(task, {});
+    assert.deepEqual(result.items.removed, []);
+    assert.deepEqual(result.passiveOrbs.removed, [{ orbId: 'orb_a', amount: 1 }]);
+    assert.equal(result.sp, 0);
+    assert.equal(result.unapplied, true);
   } finally {
     cleanup();
   }
